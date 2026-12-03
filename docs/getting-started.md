@@ -73,30 +73,38 @@ values (
 A campaign is off until `active` is true, so nothing reaches an app by
 accident.
 
-**2. Show it in the app.**
+**2. Show it in the app.** Give `MaterialApp` a navigator key and start the
+client with it:
 
 ```dart
-final campaigns = await Supabase.instance.client.rpc(
-  'iam_campaigns_for',
-  params: {
-    'p_context': {'platform': 'android', 'app_version': '1.4.0'},
-  },
-);
-final message =
-    (campaigns as List).map(InAppMessage.tryParse).nonNulls.firstOrNull;
-if (message != null && context.mounted) {
-  await showInAppMessage(
-    context,
-    message,
-    onUrl: (url) => launchUrl(Uri.parse(url)), // url_launcher, or your router
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:supabase_in_app_messaging/supabase_in_app_messaging.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(
+    url: 'https://<project-ref>.supabase.co',
+    anonKey: '<anon-key>',
   );
+
+  final navigatorKey = GlobalKey<NavigatorState>();
+  InAppMessaging.initialize(
+    Supabase.instance.client,
+    appVersion: '1.4.0', // from package_info_plus or your build config
+    navigatorKey: navigatorKey,
+    onUrl: (url) => launchUrl(Uri.parse(url)),
+  );
+
+  runApp(MaterialApp(navigatorKey: navigatorKey, home: const HomePage()));
 }
 ```
 
-The list comes highest priority first, and `InAppMessage.tryParse` returns
-null for anything this version cannot show, so `.nonNulls.firstOrNull` is the
-message to show. A runnable app that shows the three layouts is in
-[`example/`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/example/lib/main.dart).
+The campaign's `trigger_events` default to `app_open`, which the client fires
+after its first fetch, so the card shows on launch. Keep the `InAppMessaging`
+instance to fire your own events with `trigger`
+([the client API](client-api.md)).
 
-The client in [#19](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/19) and the triggers in
-[#3](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/3) replace step 2 with one call when an event happens.
+A runnable app that shows the three layouts without a Supabase project is in
+[`example/`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/example/lib/main.dart).

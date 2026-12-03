@@ -121,15 +121,20 @@ $$;
 do $$
 begin
   insert into public.iam_campaigns (layout, title, body, image_url, buttons, trigger_events, priority,
-                                    starts_at, ends_at, active, audience, user_ids, platforms, min_app_version)
+                                    starts_at, ends_at, active, audience, user_ids, platforms, min_app_version,
+                                    max_app_version)
   values ('card', 'New feature', 'Try it', 'https://example.com/a.png',
           '[{"text": "Open", "action": "url", "url": "myapp://feature"}, {"text": "Later", "action": "dismiss"}]',
           '{app_open,purchase_done}', 3, now() - interval '1 day', now() + interval '1 day', true,
-          'users', array[md5('alice')::uuid], '{android,ios}', '2.10.0');
+          'users', array[md5('alice')::uuid], '{android,ios}', '2.10.0', '3.0.0');
   insert into public.iam_campaigns (layout, title) values ('banner', 'Defaults');
+  -- As text, '2.10.0' < '2.9.0'.
+  insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'Range', '2.9.0', '2.10.0');
+  insert into public.iam_campaigns (layout, title, max_app_version) values ('modal', 'Max only', '2.0.0');
 
   assert (select buttons = '[]' and trigger_events = '{app_open}' and priority = 0 and not active
                  and audience = 'everyone' and user_ids is null and platforms is null and min_app_version is null
+                 and max_app_version is null
             from public.iam_campaigns where title = 'Defaults'),
          'defaults: no buttons, app_open, priority 0, off, everyone, any platform and version';
   truncate public.iam_campaigns;
@@ -179,6 +184,14 @@ begin
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, platforms) values ('modal', 'x', '{}')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version) values ('modal', 'x', '2.10')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version) values ('modal', 'x', '2.10.0-beta')$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, max_app_version) values ('modal', 'x', '2.10')$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, max_app_version) values ('modal', 'x', '2.10.0-beta')$q$, '23514');
+  -- A malformed version fails its format check, not the cast in the range check.
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'x', '1.0.0', 'abc')$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'x', 'abc', '1.0.0')$q$, '23514');
+  -- The minimum must be below the maximum, compared as numbers.
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'x', '2.0.0', '2.0.0')$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'x', '2.10.0', '2.9.0')$q$, '23514');
 
   assert (select count(*) from public.iam_campaigns) = 0, 'nothing was stored';
 end
@@ -280,6 +293,57 @@ begin
   perform test.act_as('anon');
   assert test.titles('{"app_version": "2.10.0"}') = array['From 2.9.0'], '2.10.0 > 2.9.0';
   assert test.titles('{"app_version": "2.8.10"}') = '{}', '2.8.10 < 2.9.0';
+  perform test.act_as('postgres');
+  truncate public.iam_campaigns;
+end
+$$;
+
+\echo '== maximum app version is exclusive, compared as numbers'
+do $$
+declare
+  v_seen text;
+  v_hidden text;
+begin
+  insert into public.iam_campaigns (layout, title, active, max_app_version) values
+    ('modal', 'Below 2.10.0', true, '2.10.0');
+
+  perform test.act_as('anon');
+  foreach v_seen in array array['2.9.99', '2.9.0', '1.99.99', '0.0.0', '2.9.0+42', '2.9.99-beta.1'] loop
+    assert test.titles(jsonb_build_object('app_version', v_seen)) = array['Below 2.10.0'],
+           format('%s is below 2.10.0', v_seen);
+  end loop;
+  -- 2.10.0-beta.1 counts as 2.10.0 (the suffix is ignored), so it is not below.
+  foreach v_hidden in array array['2.10.0', '2.10.1', '2.11.0', '3.0.0', '10.0.0', '2.10.0+42', '2.10.0-beta.1',
+                                  '2.9', '2', '', 'abc', 'v2.9.0', '2.9.0.1', '99999999999.0.0'] loop
+    assert test.titles(jsonb_build_object('app_version', v_hidden)) = '{}',
+           format('%s is not', v_hidden);
+  end loop;
+  assert test.titles('{}') = '{}', 'no version is not';
+  assert test.titles('{"app_version": 2}') = '{}', 'nor a number';
+  perform test.act_as('postgres');
+  truncate public.iam_campaigns;
+end
+$$;
+
+\echo '== minimum and maximum together'
+do $$
+declare
+  v_seen text;
+  v_hidden text;
+begin
+  insert into public.iam_campaigns (layout, title, active, min_app_version, max_app_version) values
+    ('modal', 'From 2.9.0 below 2.10.0', true, '2.9.0', '2.10.0');
+
+  perform test.act_as('anon');
+  foreach v_seen in array array['2.9.0', '2.9.1', '2.9.99'] loop
+    assert test.titles(jsonb_build_object('app_version', v_seen)) = array['From 2.9.0 below 2.10.0'],
+           format('%s is in the range', v_seen);
+  end loop;
+  foreach v_hidden in array array['2.8.99', '2.10.0', '2.10.1', '3.0.0'] loop
+    assert test.titles(jsonb_build_object('app_version', v_hidden)) = '{}',
+           format('%s is not', v_hidden);
+  end loop;
+  assert test.titles('{}') = '{}', 'no version is not';
   perform test.act_as('postgres');
   truncate public.iam_campaigns;
 end

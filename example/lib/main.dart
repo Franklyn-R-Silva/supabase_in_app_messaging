@@ -1,3 +1,5 @@
+// material_ui needs Flutter 3.47; material.dart stays while the floor is 3.32.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:supabase_in_app_messaging/supabase_in_app_messaging.dart';
 

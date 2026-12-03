@@ -82,7 +82,7 @@ a migration ([every column](campaigns.md#columns)):
 | Trigger events | `trigger_events`, `app_open` by default |
 | Frequency limit | `max_impressions`, `min_interval`, `stop_after_click` (below) |
 | Conversion events | Not built in: join `iam_events` with your own tables (below) |
-| Translations | No equivalent |
+| Translations | `translations`, per BCP 47 tag, picked from the device's locale ([campaigns](campaigns.md#translations)) |
 
 ### Layouts
 
@@ -197,10 +197,10 @@ its core, in your own database:
 | Frequency | Per device: once by default, or every N days | Per user and per device: N times, an interval, until clicked; none by default |
 | Metrics | Impressions, clicks and conversions in the console | Impressions, clicks and dismissals of signed-in users in `iam_events`, read with SQL |
 | A/B tests | Yes, with Firebase A/B Testing | No |
-| Translations | Yes | No |
+| Translations | Yes | Title, body and button texts per locale |
 | Depends on | The Google Analytics SDK | `supabase` and `shared_preferences` |
 
 Choose this package when your app already runs on Supabase, or when you want
 the campaigns in your own database, drawn in your theme, on every Flutter
 platform. Choose Firebase when you need audiences built from Google Analytics,
-A/B tests, translations or an image-only message today.
+A/B tests or an image-only message today.

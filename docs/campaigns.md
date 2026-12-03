@@ -23,6 +23,7 @@ the table: they call `iam_campaigns_for` and get back only what they may show.
 | `user_ids` | `uuid[]` | null | Who sees it, when `audience` is `users`; set only then |
 | `platforms` | `text[]` | null | Any of `android`, `ios`, `web`, `macos`, `windows`, `linux`; null is all |
 | `min_app_version` | `text` | null | `major.minor.patch`; null is every version |
+| `max_app_version` | `text` | null | `major.minor.patch`, exclusive: shown below it. Above `min_app_version` when both are set |
 
 Check constraints reject a value the app could not show — an unknown layout, a
 blank title, a third button, a `users` audience with no users — when you save
@@ -52,11 +53,12 @@ nothing.
   session; `users` when the caller's `auth.uid()` is in `user_ids`.
 - `platforms` is null, or lists the `platform` the context sends.
 - `min_app_version` is null, or the context's `app_version` is that version or
-  later. Versions compare as numbers, so `2.10.0` is after `2.9.0`; a
+  later; and `max_app_version` is null, or the version is below it. Versions compare as numbers, so `2.10.0` is after `2.9.0`; a
   pre-release or build suffix is ignored (`2.10.0-beta` counts as `2.10.0`).
 
 A campaign that targets a platform or a version is left out when the context
-does not say it matches — a missing or malformed version satisfies no minimum.
+does not say it matches — a missing or malformed version satisfies no minimum
+and no maximum.
 
 The audience comes from the JWT and cannot be claimed. Platform and version
 come from the app, so they target; they do not protect
@@ -92,3 +94,25 @@ select iam_campaigns_for('{"platform": "android", "app_version": "2.10.0"}');
 The audience, `starts_at`, `priority` and `active` stay on the server; the
 order of the list carries the priority. `ends_at` is sent so that a copy cached
 on the device stops showing the campaign offline.
+
+## Recipe: an update prompt
+
+Android users below 2.10.0 see this modal on app open until they update:
+
+```sql
+insert into iam_campaigns (layout, title, body, buttons, platforms, max_app_version, priority, active)
+values (
+  'modal',
+  'Update available',
+  'This version will stop working soon. Update to keep going.',
+  '[{"text": "Update", "action": "url", "url": "https://play.google.com/store/apps/details?id=com.example.app"},
+    {"text": "Not now", "action": "dismiss"}]',
+  '{android}',
+  '2.10.0',
+  100,
+  true
+);
+```
+
+Add the same row with `'{ios}'` and the App Store link for iOS. A high
+`priority` puts it before any other `app_open` campaign.

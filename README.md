@@ -30,6 +30,7 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#triggers">Triggers</a> ·
   <a href="#campaigns">Campaigns</a> ·
   <a href="#widgets">Widgets</a> ·
   <a href="#security">Security</a> ·
@@ -46,9 +47,13 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
 - **Chosen on the server** — the app makes one call,
   `iam_campaigns_for(context)`, and gets back only the campaigns meant for it,
   highest priority first. The audience never reaches the device.
+- **Shown on your events** — `trigger('purchase_done')` shows the
+  highest-priority campaign for it, and `app_open` fires by itself on launch
+  and resume. One message at a time, none on screens you suppress, and a veto
+  for the ones you don't want.
 - **Audience, schedule and priority** — everyone, signed-in users or a list of
-  users; platforms; a minimum app version; a start and an end; a switch that
-  is off until you turn it on.
+  users; platforms; an app version range, for "please update"; a start and an
+  end; a switch that is off until you turn it on.
 - **Banner, modal or card** — Flutter widgets that follow your `Theme`, with
   a builder to replace any layout and keep the rest.
 - **Accessible** — announced to screen readers, dismissed by back as well as
@@ -58,8 +63,8 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
   the only thing a client can call, and invalid campaigns are rejected when
   you save them.
 
-Coming in 0.1.0: event triggers, frequency caps, metrics, an offline cache and
-live updates — see the [roadmap](#roadmap).
+Coming in 0.1.0: frequency caps, metrics, an offline cache and live updates —
+see the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -90,27 +95,27 @@ values (
 ### In the app
 
 ```dart
-final campaigns = await Supabase.instance.client.rpc(
-  'iam_campaigns_for',
-  params: {
-    'p_context': {'platform': 'android', 'app_version': '1.4.0'},
-  },
+final navigatorKey = GlobalKey<NavigatorState>();
+
+final messaging = InAppMessaging.initialize(
+  Supabase.instance.client,
+  appVersion: '1.4.0', // from package_info_plus or your build config
+  navigatorKey: navigatorKey,
+  onUrl: (url) => launchUrl(Uri.parse(url)), // url_launcher, or your router
 );
-final message =
-    (campaigns as List).map(InAppMessage.tryParse).nonNulls.firstOrNull;
-if (message != null && context.mounted) {
-  final tapped = await showInAppMessage(
-    context,
-    message,
-    onUrl: (url) => launchUrl(Uri.parse(url)), // url_launcher, or your router
-  );
-  // tapped: the button the user tapped, or null if they dismissed it.
-}
+
+runApp(MaterialApp(navigatorKey: navigatorKey, home: const HomePage()));
 ```
 
-`InAppMessage.tryParse` never throws: it returns null for a campaign this
-version cannot show, so a newer layout is skipped instead of shown broken. A
-runnable app that shows all three layouts is in
+That is the whole setup. The client fetches the campaigns meant for this user
+and shows the `app_open` one; fetches again when someone signs in or out; and
+shows a campaign when the app fires one of its events:
+
+```dart
+messaging.trigger('purchase_done');
+```
+
+A runnable app that shows all three layouts is in
 [`example/`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/example/lib/main.dart).
 
 ## Why supabase_in_app_messaging?
@@ -136,6 +141,21 @@ plus Google Analytics for audiences and events, only to show a card.
 | In-app messages in an app that already runs on Firebase | [`firebase_in_app_messaging`](https://pub.dev/packages/firebase_in_app_messaging) | The campaigns in your Postgres, next to your data, in your theme |
 | Push notifications | [`supabase_realtime_push`](https://pub.dev/packages/supabase_realtime_push), or FCM | Messages inside the running app, not in the notification tray |
 
+## Triggers
+
+```dart
+messaging.trigger('purchase_done');  // the first campaign for the event, by priority
+messaging.messagesSuppressed = true; // checkout, a video: nothing shows
+```
+
+`app_open` fires by itself after the first fetch and each time the app comes
+back from the background. A trigger while a message is on screen, or while
+messages are suppressed, is dropped, not queued. `shouldShow:` in `initialize`
+vetoes a campaign — an upgrade offer to someone who already upgraded — and the
+next one for the event is offered. Triggers are event names: for "on the third
+launch", count in the app and fire `trigger('third_launch')`.
+→ [The client API](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md)
+
 ## Campaigns
 
 A campaign is a row: what to show, who sees it, and when.
@@ -156,7 +176,7 @@ select iam_campaigns_for('{"platform": "android", "app_version": "2.10.0"}');
 |---|---|
 | `audience`, `user_ids` | `everyone`, `signed_in`, or the users in `user_ids` — read from the JWT |
 | `platforms` | `android`, `ios`, `web`, `macos`, `windows`, `linux`; null is all |
-| `min_app_version` | `major.minor.patch`, compared as numbers (`2.10.0` is after `2.9.0`) |
+| `min_app_version`, `max_app_version` | `major.minor.patch`, compared as numbers (`2.10.0` is after `2.9.0`); the maximum is exclusive, for "please update" |
 | `starts_at`, `ends_at`, `active` | When it runs, and the switch, off by default |
 | `priority` | Higher shows first |
 | `trigger_events` | The app events that may show it; `app_open` by default |
@@ -216,6 +236,7 @@ function `anon` can execute. That is expected: it is the only way in.
 | | |
 |---|---|
 | [Getting started](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/getting-started.md) | Installing, running the SQL in the SQL editor or as a migration, the first campaign on screen |
+| [The client API](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md) | `initialize`, fetching, triggers, `app_open`, suppressing and vetoing messages |
 | [Campaigns](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md) | Every column, the audience, schedule and priority, buttons, trigger events, what the app receives |
 | [Widgets](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/widgets.md) | `tryParse`, `showInAppMessage`, the three layouts, theming, the builder, accessibility |
 | [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md) | What clients can and cannot do, the claimed context, `service_role` |
@@ -229,18 +250,20 @@ guessing.
 
 ### Do I need `supabase_flutter`?
 
-No. The widgets need only Flutter, and the app calls `iam_campaigns_for` with
-whatever Supabase client it already has. In a `supabase_flutter` app that is
-`Supabase.instance.client`.
+No. `initialize` takes a `SupabaseClient` from
+[`supabase`](https://pub.dev/packages/supabase), the pure Dart client. In a
+`supabase_flutter` app, `Supabase.instance.client` is that same class, so pass
+it as it is.
 
 ### I added a campaign and the app does not show it
 
 `iam_campaigns_for` returns only what is showable right now. Check, in order:
 `active` is true (it is off by default); `starts_at` has passed and `ends_at`
-has not; the audience matches (`signed_in` needs a session); and if the
-campaign targets `platforms` or a `min_app_version`, the app sends that
-`platform` and `app_version` in the context — a campaign that targets them is
-left out when the context does not say it matches.
+has not; the audience matches (`signed_in` needs a session); the app version is
+inside `min_app_version` and `max_app_version`; and the app fires one of the
+campaign's `trigger_events` — `app_open` fires by itself. The client fetches on
+launch and on sign-in or sign-out, so a campaign added while the app runs shows
+after the next launch.
 
 ### Can users read other users' campaigns, or the audience?
 
@@ -283,10 +306,6 @@ messages are plain Flutter widgets.
 ## Roadmap
 
 Tracked in the [0.1.0 plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1):
-a client that fetches the campaigns for the signed-in user
-([#19](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/19)),
-event triggers and `app_open` ([#3](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/3)),
-a maximum app version ([#11](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/11)),
 frequency caps ([#5](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/5)),
 impression, click and dismissal metrics ([#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7)),
 an offline cache ([#8](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/8)),

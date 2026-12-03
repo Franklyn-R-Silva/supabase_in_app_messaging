@@ -51,10 +51,13 @@ caches them on the device, warms their images in memory and sends the
 [events waiting](offline.md#events) to be sent:
 
 ```json
-{"platform": "android", "app_version": "1.4.0"}
+{"platform": "android", "app_version": "1.4.0", "locale": "pt-BR"}
 ```
 
 `platform` is one of `android`, `ios`, `web`, `macos`, `windows` and `linux`.
+`locale` is the device's locale as a language tag, read on each fetch; the
+server answers with each campaign's [translation](campaigns.md#translations)
+for it. A change of the device's language shows from the next fetch.
 Each element is read with `InAppMessage.tryParse`, and what this version
 cannot show (an unknown layout, a missing title) is skipped.
 

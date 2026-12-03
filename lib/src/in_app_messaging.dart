@@ -180,6 +180,8 @@ class InAppMessaging {
                   ? 'web'
                   : defaultTargetPlatform.name.toLowerCase(),
               'app_version': _appVersion,
+              'locale': WidgetsBinding.instance.platformDispatcher.locale
+                  .toLanguageTag(),
             },
           },
         )

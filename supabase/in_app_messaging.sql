@@ -87,6 +87,19 @@ create table if not exists public.iam_campaigns (
     check ((audience = 'users') = (coalesce(cardinality(user_ids), 0) > 0))
 );
 
+-- Columns added after the first version go here, not in create table, so that
+-- running this file again upgrades a table an earlier version made.
+
+-- Null is every version. Exclusive: shown below it, as an update prompt.
+alter table public.iam_campaigns
+  add column if not exists max_app_version text check (max_app_version ~ '^\d{1,9}\.\d{1,9}\.\d{1,9}$');
+-- Postgres runs check constraints in name order, so this one, after the
+-- *_app_version_check ones, never casts a malformed version.
+alter table public.iam_campaigns
+  drop constraint if exists iam_campaigns_versions_ordered,
+  add constraint iam_campaigns_versions_ordered
+    check (string_to_array(min_app_version, '.')::int[] < string_to_array(max_app_version, '.')::int[]);
+
 -- No policies on purpose: only iam_campaigns_for reads this table.
 alter table public.iam_campaigns enable row level security;
 revoke all on table public.iam_campaigns from public, anon, authenticated;
@@ -95,7 +108,7 @@ revoke all on table public.iam_campaigns from public, anon, authenticated;
 -- priority, highest first. p_context is what the app says about itself:
 -- {"platform": "android" | "ios" | "web" | "macos" | "windows" | "linux",
 --  "app_version": "2.10.0"}. A campaign that targets a platform or a minimum
--- version is left out when the context does not say it matches.
+-- or maximum version is left out when the context does not say it matches.
 create or replace function public.iam_campaigns_for(p_context jsonb default '{}')
 returns jsonb
 language sql
@@ -114,7 +127,11 @@ as $$
            -- So a cached copy stops showing it offline.
            'ends_at', c.ends_at
          ) order by c.priority desc, c.starts_at desc, c.id), '[]')
-    from public.iam_campaigns c
+    from public.iam_campaigns c,
+         -- shortcut: a pre-release or build suffix is ignored (2.10.0-beta counts
+         -- as 2.10.0); compare pre-release tags if a campaign ever targets betas.
+         -- Null when missing or malformed, which meets no minimum or maximum.
+         (select (regexp_match(p_context ->> 'app_version', '^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+]|$)'))::int[] as version) app
    where c.active
      and c.starts_at <= now()
      and (c.ends_at is null or c.ends_at > now())
@@ -124,11 +141,8 @@ as $$
            when 'users' then auth.uid() = any (c.user_ids)
          end
      and (c.platforms is null or p_context ->> 'platform' = any (c.platforms))
-     -- shortcut: a pre-release or build suffix is ignored (2.10.0-beta counts
-     -- as 2.10.0); compare pre-release tags if a campaign ever targets betas.
-     and (c.min_app_version is null
-          or (regexp_match(p_context ->> 'app_version', '^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+]|$)'))::int[]
-             >= string_to_array(c.min_app_version, '.')::int[])
+     and (c.min_app_version is null or app.version >= string_to_array(c.min_app_version, '.')::int[])
+     and (c.max_app_version is null or app.version < string_to_array(c.max_app_version, '.')::int[])
 $$;
 
 -- =============================================================================

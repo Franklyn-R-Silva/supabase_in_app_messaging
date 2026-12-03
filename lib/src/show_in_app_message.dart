@@ -1,0 +1,201 @@
+import 'package:flutter/material.dart';
+
+import 'in_app_message.dart';
+
+/// Builds a message's content in place of the default for its layout.
+///
+/// Return null to keep the default for this message. Call `close` with the
+/// button the user tapped, or with null to dismiss.
+typedef InAppMessageBuilder =
+    Widget? Function(
+      BuildContext context,
+      InAppMessage message,
+      void Function(InAppMessageButton? button) close,
+    );
+
+/// Shows [message] over the current screen: a banner at the top, a modal
+/// dialog in the middle, or a card at the bottom.
+///
+/// Completes with the button the user tapped, or with null when the message
+/// was dismissed without one: swiped away (banner and card), the back button,
+/// or a tap outside it. Any button closes the message; a button with a url
+/// then hands it to [onUrl], which opens it.
+///
+/// The defaults follow `Theme.of(context)`. [builder] replaces the content of
+/// any layout; the position, safe area, maximum width, dismissal and the
+/// announcement to screen readers stay.
+Future<InAppMessageButton?> showInAppMessage(
+  BuildContext context,
+  InAppMessage message, {
+  ValueChanged<String>? onUrl,
+  InAppMessageBuilder? builder,
+}) async {
+  final button = await showGeneralDialog<InAppMessageButton>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    // A banner keeps the screen under it as it is.
+    barrierColor: message.layout == InAppMessageLayout.banner
+        ? Colors.transparent
+        : Theme.of(context).dialogTheme.barrierColor ?? Colors.black54,
+    pageBuilder: (_, _, _) => _InAppMessageView(message, builder),
+  );
+  final url = button?.url;
+  if (url != null) onUrl?.call(url);
+  return button;
+}
+
+class _InAppMessageView extends StatelessWidget {
+  const _InAppMessageView(this.message, this.builder);
+
+  final InAppMessage message;
+  final InAppMessageBuilder? builder;
+
+  @override
+  Widget build(BuildContext context) {
+    void close(InAppMessageButton? button) {
+      // A second call, or one after another route covered the message, must
+      // not pop the app's own route.
+      if (ModalRoute.of(context)?.isCurrent ?? false) {
+        Navigator.of(context).pop(button);
+      }
+    }
+
+    final layout = message.layout;
+    Widget child =
+        builder?.call(context, message, close) ??
+        _DefaultContent(message, close);
+    if (layout != InAppMessageLayout.modal) {
+      child = Dismissible(
+        key: ValueKey(message.id),
+        direction: layout == InAppMessageLayout.banner
+            ? DismissDirection.up
+            : DismissDirection.down,
+        // Null: the route pops right away, so the dismissed widget is never
+        // rebuilt (Dismissible asserts on that).
+        resizeDuration: null,
+        onDismissed: (_) => close(null),
+        child: child,
+      );
+    }
+    return Material(
+      type: MaterialType.transparency,
+      child: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.all(layout == InAppMessageLayout.modal ? 24 : 8),
+          child: Align(
+            alignment: switch (layout) {
+              InAppMessageLayout.banner => Alignment.topCenter,
+              InAppMessageLayout.modal => Alignment.center,
+              InAppMessageLayout.card => Alignment.bottomCenter,
+            },
+            child: ConstrainedBox(
+              // Tablets and landscape: a readable width, not the whole screen.
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Semantics(
+                scopesRoute: true,
+                namesRoute: true,
+                explicitChildNodes: true,
+                label: message.title,
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DefaultContent extends StatelessWidget {
+  const _DefaultContent(this.message, this.close);
+
+  final InAppMessage message;
+  final void Function(InAppMessageButton? button) close;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final banner = message.layout == InAppMessageLayout.banner;
+    final imageUrl = message.imageUrl;
+    final image = imageUrl == null
+        ? null
+        : Image.network(
+            imageUrl,
+            fit: BoxFit.cover,
+            excludeFromSemantics: true,
+            // shortcut: no disk cache; the offline cache is #8.
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          );
+    final text = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(message.title, style: textTheme.titleMedium),
+        if (message.body.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(message.body, style: textTheme.bodyMedium),
+        ],
+      ],
+    );
+    // Scrolls when large text or a landscape phone leaves too little room.
+    final content = SingleChildScrollView(
+      primary: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (image != null && !banner)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: image,
+            ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              message.buttons.isEmpty ? 16 : 8,
+            ),
+            child: image != null && banner
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox.square(dimension: 48, child: image),
+                      const SizedBox(width: 12),
+                      Expanded(child: text),
+                    ],
+                  )
+                : text,
+          ),
+          if (message.buttons.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              child: OverflowBar(
+                alignment: MainAxisAlignment.end,
+                overflowAlignment: OverflowBarAlignment.end,
+                spacing: 8,
+                children: [
+                  for (final button in message.buttons)
+                    TextButton(
+                      onPressed: () => close(button),
+                      child: Text(button.text),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    return message.layout == InAppMessageLayout.modal
+        ? Dialog(
+            insetPadding: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: content,
+          )
+        : Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: content,
+          );
+  }
+}

@@ -1,0 +1,24 @@
+name: supabase_in_app_messaging
+description: >-
+  In-app messaging for Flutter on Supabase: campaigns in Postgres, shown as a
+  banner, modal or card on app events, with frequency caps.
+version: 0.1.0-dev
+repository: https://github.com/Franklyn-R-Silva/supabase_in_app_messaging
+issue_tracker: https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues
+topics:
+  - supabase
+  - in-app-messaging
+  - messaging
+
+environment:
+  sdk: ^3.8.0
+  flutter: ">=3.32.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ">=5.0.0 <7.0.0"
+  flutter_test:
+    sdk: flutter

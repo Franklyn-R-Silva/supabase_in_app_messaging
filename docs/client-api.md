@@ -5,7 +5,7 @@
 ```dart
 final navigatorKey = GlobalKey<NavigatorState>();
 
-final messaging = InAppMessaging.initialize(
+final messaging = await InAppMessaging.initialize(
   Supabase.instance.client,
   appVersion: '1.4.0',
   navigatorKey: navigatorKey,
@@ -24,7 +24,12 @@ runApp(MaterialApp(navigatorKey: navigatorKey, home: const HomePage()));
 | `builder` | `InAppMessageBuilder?` | `null` | Replaces the content of any layout, as in `showInAppMessage`. Return null to keep the default for a message. |
 | `shouldShow` | `bool Function(InAppMessage)?` | `null` | Return false to refuse a message. See [Vetoing a message](#vetoing-a-message). |
 
-`initialize` starts the first fetch in the background and returns at once.
+`initialize` is async: it loads what this device has shown, for the
+[frequency caps](frequency-caps.md), from `shared_preferences`, then starts
+the first fetch in the background and returns without waiting for the
+network. It never throws: when the device's store cannot be read, the caps
+on this device hold in memory until the app closes. Call it in an async
+`main` before `runApp`.
 `InAppMessaging` is a plain class, not a singleton: keep the instance it
 returns and pass it where you need it.
 
@@ -94,6 +99,7 @@ Nothing is shown, and the event is dropped rather than queued, when:
 - no campaign has the event, or the campaigns have not arrived yet;
 - a message is already on screen: at most one shows at a time;
 - `messagesSuppressed` is true;
+- every campaign for the event reached its frequency cap;
 - `shouldShow` refused every campaign for the event;
 - the navigator is not mounted yet.
 
@@ -101,8 +107,12 @@ Triggers are event names only. There is no "on the third launch" or other
 count of occurrences: count on the device and fire your own event, such as
 `trigger('third_launch')`.
 
-There are no frequency caps yet, so a campaign for `app_open` shows on every
-start and resume.
+A campaign for `app_open` shows on every start and resume unless it has a
+[frequency cap](frequency-caps.md). The client counts each impression and
+url-button click on the device, per user, and skips a campaign that reached
+its cap; for a signed-in user it also records each impression, click and
+dismissal with `iam_track`, so the cap holds on every device. A campaign
+the cap skips is not offered to `shouldShow`.
 
 ### Suppressing messages
 

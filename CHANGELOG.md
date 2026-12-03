@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-dev (unreleased)
 
 - Campaign schema: `iam_campaigns` (layout, content, buttons, trigger events, schedule, priority and audience) and `iam_campaigns_for`, which returns the campaigns eligible for the caller (#2).
 - Widgets: `InAppMessage.tryParse` reads a campaign from `iam_campaigns_for`, and `showInAppMessage` shows it as a banner, modal or card themed from `Theme`, with a builder to replace any layout, swipe, back and tap-outside dismissal, and screen-reader, large-text, safe-area and tablet support (#4).
+- An example app in `example/` that shows a campaign as a banner, a modal and a card, and a README with the reference in `docs/` (#20).

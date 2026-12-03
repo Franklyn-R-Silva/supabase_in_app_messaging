@@ -83,7 +83,9 @@ messaging.trigger('purchase_done');
 events include `event` and whose `ends_at` has not passed, with
 `showInAppMessage` on your navigator.
 
-`app_open` is triggered for you after the first successful fetch, and each
+`app_open` is triggered for you after the first successful fetch (as soon as
+your navigator is mounted, if the fetch ends first, for example behind a
+splash screen), and each
 time the app is shown again after being hidden (not on a focus change such
 as pulling down the notification shade).
 

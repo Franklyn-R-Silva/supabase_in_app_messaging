@@ -297,6 +297,21 @@ void main() {
       expect(find.text('Message b'), findsOneWidget);
     });
 
+    testWidgets('app_open waits for the navigator when the first fetch ends '
+        'before the app is mounted', (tester) async {
+      respond = () => json([campaign('a')]);
+      init(key: navigatorKey);
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(1));
+
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const Text('home')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Message a'), findsOneWidget);
+    });
+
     testWidgets('shows the first campaign for the event, in server order', (
       tester,
     ) async {

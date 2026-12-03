@@ -159,7 +159,18 @@ class InAppMessaging {
     _messages = [for (final json in response) ?InAppMessage.tryParse(json)];
     if (!_opened) {
       _opened = true;
+      _openWhenMounted();
+    }
+  }
+
+  // The first fetch can end before runApp mounts the navigator, or while a
+  // splash screen without one is up: wait for the first frame that has it.
+  void _openWhenMounted() {
+    if (_disposed) return;
+    if (_navigatorKey.currentContext != null) {
       trigger('app_open');
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openWhenMounted());
     }
   }
 
@@ -188,8 +199,9 @@ class InAppMessaging {
   /// * the `shouldShow` callback refused every campaign for [event];
   /// * the navigator is not mounted yet.
   ///
-  /// `app_open` is triggered for you after the first fetch and each time the
-  /// app is shown again after being hidden.
+  /// `app_open` is triggered for you after the first fetch (once the
+  /// navigator is mounted, if the fetch ends first) and each time the app is
+  /// shown again after being hidden.
   ///
   /// Triggers are event names only: there is no "on the third launch" or
   /// other count of occurrences. Count on the device and fire your own

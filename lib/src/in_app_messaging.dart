@@ -35,9 +35,15 @@ class InAppMessaging {
     this._shouldShow,
     this._prefs,
   ) : _user = _userOf(_client) {
+    _messages = _cachedFor(_user);
     // Shown again after being hidden, not a focus change such as the
     // notification shade.
-    _lifecycle = AppLifecycleListener(onShow: () => trigger('app_open'));
+    _lifecycle = AppLifecycleListener(
+      onShow: () {
+        trigger('app_open');
+        unawaited(_flush());
+      },
+    );
     // A client built with `accessToken` has no auth to watch.
     if (_client.accessToken == null) {
       _auth = _client.auth.onAuthStateChange.listen(
@@ -49,7 +55,8 @@ class InAppMessaging {
   }
 
   static const _fetchTimeout = Duration(seconds: 30);
-  static const _seenKey = 'supabase_in_app_messaging.seen';
+  // The most events kept for one user; the oldest go first.
+  static const _maxQueued = 100;
 
   final SupabaseClient _client;
   final String _appVersion;
@@ -57,27 +64,33 @@ class InAppMessaging {
   final ValueChanged<String>? _onUrl;
   final InAppMessageBuilder? _builder;
   final bool Function(InAppMessage message)? _shouldShow;
-  // Null when the store could not be read: the caps then hold until the app
-  // closes.
+  // Null when the store could not be read: the caps, the cache and the
+  // event queue then hold until the app closes.
   final SharedPreferences? _prefs;
   // What this device saw, per storage key (project and user), per campaign.
   final _seen = <String, Map<String, _Seen>>{};
+  // The events not sent yet, oldest first, per storage key.
+  final _queues = <String, List<Object?>>{};
   late final AppLifecycleListener _lifecycle;
   StreamSubscription<AuthState>? _auth;
   // Whose campaigns these are, as the auth listener last saw it.
   String? _user;
-  List<InAppMessage> _messages = const [];
+  late List<InAppMessage> _messages;
   Future<void>? _inFlight;
-  // Whether the first successful fetch has fired `app_open`.
+  bool _flushing = false;
+  // Whether `app_open` has fired after the first fetch.
   bool _opened = false;
   bool _showing = false;
   bool _disposed = false;
 
-  /// Loads what this device has shown, for the frequency caps, then starts
-  /// fetching the campaigns for [client]'s signed-in user in the background
-  /// and returns without waiting for the network. When that first fetch
-  /// succeeds, `app_open` is triggered. It never throws: when the device's
-  /// store cannot be read, the caps on this device hold until the app closes.
+  /// Loads what this device kept for [client]'s signed-in user (the
+  /// campaigns last fetched, what was shown, for the frequency caps, and
+  /// the events not sent yet), then starts fetching the campaigns in the
+  /// background and returns without waiting for the network. When that
+  /// first fetch succeeds, `app_open` is triggered; when it fails, as at an
+  /// offline launch, `app_open` is triggered on the cached campaigns, if
+  /// there are any. It never throws: when the device's store cannot be
+  /// read, all of this holds in memory until the app closes.
   ///
   /// [appVersion] is sent to `iam_campaigns_for` with the platform, for
   /// campaigns that target a minimum app version or some platforms.
@@ -90,8 +103,10 @@ class InAppMessaging {
   /// [shouldShow] lets the app refuse a message: return false and the
   /// trigger moves on to the next campaign for the event.
   ///
-  /// Each sign-in, sign-out or switch to another user drops the campaigns
-  /// fetched so far and fetches again. Call [dispose] when done with it.
+  /// Each sign-in, sign-out or switch to another user swaps the campaigns
+  /// for the ones cached for that user, if any, and fetches again: one
+  /// user's campaigns are never shown to another. Call [dispose] when done
+  /// with it.
   static Future<InAppMessaging> initialize(
     SupabaseClient client, {
     required String appVersion,
@@ -132,14 +147,17 @@ class InAppMessaging {
   /// already on screen stays.
   bool messagesSuppressed = false;
 
-  /// Fetches the campaigns for the signed-in user and replaces the ones
-  /// fetched before. Campaigns this version cannot show are skipped.
+  /// Fetches the campaigns for the signed-in user, replaces the ones fetched
+  /// before and caches them on the device. Campaigns this version cannot
+  /// show are skipped. Then it warms their images and sends the events
+  /// waiting to be sent.
   ///
   /// [initialize] and every change of user already fetch, so call this only
   /// to refresh, or to learn why a fetch failed. A call made while another
   /// is in flight shares its request.
   ///
-  /// Throws when the fetch fails, and keeps the campaigns fetched before:
+  /// Throws when the fetch fails, and keeps the campaigns fetched (or
+  /// cached) before:
   ///
   /// * a `PostgrestException` when the database rejects the call, for
   ///   example when `iam_campaigns_for` does not exist;
@@ -177,11 +195,41 @@ class InAppMessaging {
         response,
       );
     }
-    _messages = [for (final json in response) ?InAppMessage.tryParse(json)];
-    if (!_opened) {
-      _opened = true;
-      _openWhenMounted();
+    _messages = _parse(response);
+    unawaited(_write(_keyFor('campaigns', user), response));
+    _precacheImages();
+    unawaited(_flush());
+    _open();
+  }
+
+  static List<InAppMessage> _parse(Object? json) => [
+    if (json is List)
+      for (final campaign in json) ?InAppMessage.tryParse(campaign),
+  ];
+
+  // The campaigns last fetched for [user] on this device.
+  List<InAppMessage> _cachedFor(String? user) =>
+      _parse(_read(_keyFor('campaigns', user)));
+
+  // shortcut: images are cached in memory only; persist them if a web-safe store appears.
+  void _precacheImages() {
+    final context = _navigatorKey.currentContext;
+    if (context == null) return;
+    for (final message in _messages) {
+      if (message.imageUrl case final url?) {
+        // One that fails to load shows the message without it.
+        unawaited(
+          precacheImage(NetworkImage(url), context, onError: (_, _) {}),
+        );
+      }
     }
+  }
+
+  // Fires `app_open` once per launch.
+  void _open() {
+    if (_opened) return;
+    _opened = true;
+    _openWhenMounted();
   }
 
   // The first fetch can end before runApp mounts the navigator, or while a
@@ -196,15 +244,19 @@ class InAppMessaging {
   }
 
   // Errors are dropped: fetch() reports them, and the next change of user
-  // or fetch() tries again.
-  void _fetchInBackground() => fetch().ignore();
+  // or fetch() tries again. Offline, `app_open` uses the cached campaigns.
+  void _fetchInBackground() => unawaited(
+    fetch().catchError((Object _) {
+      if (_messages.isNotEmpty) _open();
+    }),
+  );
 
   void _authChanged() {
     final user = _userOf(_client);
     // A token refresh, or an event replayed to a new listener.
     if (user == _user) return;
     _user = user;
-    _messages = const [];
+    _messages = _cachedFor(user);
     _fetchInBackground();
   }
 
@@ -225,7 +277,10 @@ class InAppMessaging {
   /// url button was tapped; the server also leaves out what a signed-in user
   /// has seen enough of, on any device. For a signed-in user, the client
   /// also records each impression, click (a url button) and dismissal (any
-  /// other way of closing) with `iam_track`.
+  /// other way of closing), with the time it happened, in a queue on the
+  /// device, and sends the queue to `iam_track` in one call: after a
+  /// fetch, after each event and when the app is shown again. A send that
+  /// fails keeps the queue; it holds that user's newest 100 events.
   ///
   /// `app_open` is triggered for you after the first fetch (once the
   /// navigator is mounted, if the fetch ends first) and each time the app is
@@ -265,31 +320,49 @@ class InAppMessaging {
     );
   }
 
-  // Per project and user, so that one user's caps never apply to another.
-  String _keyFor(String? user) => '$_seenKey:${_client.rest.url}:${user ?? ''}';
+  // Per project and user, so that one user's caps, campaigns and events
+  // never reach another.
+  String _keyFor(String name, String? user) =>
+      'supabase_in_app_messaging.$name:${_client.rest.url}:${user ?? ''}';
+
+  // The JSON stored at [key]; null when there is none or it is unreadable,
+  // which starts it over.
+  Object? _read(String key) {
+    try {
+      final json = _prefs?.getString(key);
+      return json == null ? null : jsonDecode(json);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _write(String key, Object? value) async {
+    try {
+      await _prefs?.setString(key, jsonEncode(value));
+    } catch (_) {
+      // Best effort: it still holds until the app closes.
+    }
+  }
 
   Map<String, _Seen> _seenBy(String? user) {
-    final key = _keyFor(user);
-    return _seen[key] ??= _load(key);
+    final key = _keyFor('seen', user);
+    return _seen[key] ??= {
+      if (_read(key) case final Map<String, Object?> json)
+        for (final MapEntry(:key, :value) in json.entries)
+          key: ?_Seen.fromJson(value),
+    };
   }
 
-  Map<String, _Seen> _load(String key) {
-    try {
-      final json = jsonDecode(_prefs?.getString(key) ?? '{}');
-      if (json is Map<String, Object?>) {
-        return {
-          for (final MapEntry(:key, :value) in json.entries)
-            key: ?_Seen.fromJson(value),
-        };
-      }
-    } catch (_) {
-      // Unreadable: the caps on this device start over.
-    }
-    return {};
+  List<Object?> _queueOf(String user) {
+    final key = _keyFor('events', user);
+    return _queues[key] ??= [
+      if (_read(key) case final List<Object?> events) ...events,
+    ];
   }
 
-  // Counts [kind] for [user]'s caps on this device and, when [user] is still
-  // the one signed in, on the server.
+  // Counts [kind] for [user]'s caps on this device and, for a signed-in
+  // user, queues it for the server. A user who signed out meanwhile gets it
+  // at their next sign-in.
   void _record(String? user, String campaignId, String kind) {
     final seen = _seenBy(user);
     final before = seen[campaignId];
@@ -302,33 +375,55 @@ class InAppMessaging {
     } else if (kind == 'click') {
       before?.clicked = true;
     }
-    if (kind != 'dismiss') unawaited(_save(user));
-    if (user != null && user == _userOf(_client)) {
-      // Errors are dropped: the caps on this device still hold.
-      // shortcut: an event that fails to send is lost; the offline event
-      // queue is #8.
-      _client
-          .rpc(
-            'iam_track',
-            params: {'p_campaign_id': campaignId, 'p_kind': kind},
-          )
-          .ignore();
-    }
-  }
-
-  // shortcut: the counts of campaigns that ended are never removed; prune
-  // them if apps run thousands of campaigns.
-  Future<void> _save(String? user) async {
-    try {
-      await _prefs?.setString(
-        _keyFor(user),
-        jsonEncode({
-          for (final MapEntry(:key, :value) in _seenBy(user).entries)
+    if (kind != 'dismiss') {
+      // shortcut: the counts of campaigns that ended are never removed;
+      // prune them if apps run thousands of campaigns.
+      unawaited(
+        _write(_keyFor('seen', user), {
+          for (final MapEntry(:key, :value) in seen.entries)
             key: value.toJson(),
         }),
       );
-    } catch (_) {
-      // Best effort: the caps still hold until the app closes.
+    }
+    if (user == null) return;
+    final queue = _queueOf(user)
+      ..add({
+        'campaign_id': campaignId,
+        'kind': kind,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      });
+    if (queue.length > _maxQueued) {
+      queue.removeRange(0, queue.length - _maxQueued);
+    }
+    unawaited(_write(_keyFor('events', user), queue));
+    unawaited(_flush());
+  }
+
+  // Sends the signed-in user's queue, one flush at a time: a flush already
+  // running sends what arrives during its call.
+  Future<void> _flush() async {
+    if (_flushing) return;
+    _flushing = true;
+    try {
+      while (true) {
+        final user = _userOf(_client);
+        if (user == null) return;
+        final queue = _queueOf(user);
+        if (queue.isEmpty) return;
+        final batch = List.of(queue);
+        try {
+          await _client.rpc('iam_track', params: {'p_events': batch});
+        } catch (_) {
+          // Kept for the next flush; the caps on this device still hold.
+          return;
+        }
+        // Not clear(): events queued during the call were not sent.
+        queue.removeWhere(batch.contains);
+        unawaited(_write(_keyFor('events', user), queue));
+      }
+    } finally {
+      // In the same step as the last check, so no event slips between.
+      _flushing = false;
     }
   }
 

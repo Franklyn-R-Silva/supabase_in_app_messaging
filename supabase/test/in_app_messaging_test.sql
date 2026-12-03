@@ -94,6 +94,21 @@ begin
 end
 $$;
 
+\echo '== upgrade from the one-event iam_track'
+-- What a database that ran the frequency-caps version has.
+alter table public.iam_events drop column received_at;
+create function public.iam_track(p_campaign_id uuid, p_kind text) returns void language sql as $$ $$;
+\ir ../in_app_messaging.sql
+do $$
+begin
+  assert to_regprocedure('public.iam_track(uuid, text)') is null, 'the one-event iam_track is gone';
+  assert to_regprocedure('public.iam_track(jsonb)') is not null, 'the batch one is there';
+  assert exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'iam_events' and column_name = 'received_at'),
+         'received_at is added';
+end
+$$;
+
 \echo '== upgrade a table made before translations'
 -- Drops its check too.
 alter table public.iam_campaigns drop column translations;
@@ -115,30 +130,58 @@ create function test.titles(p_context jsonb default '{}') returns text[] languag
     from jsonb_array_elements(public.iam_campaigns_for(p_context)) with ordinality as t(e, n)
 $$;
 
+-- Milliseconds since the Unix epoch, as the app sends at.
+create function test.ms(p_at timestamptz default now()) returns numeric language sql as $$
+  select extract(epoch from p_at) * 1000
+$$;
+
+-- Sends one event, as it happens, with iam_track.
+create function test.track(p_campaign_id uuid, p_kind text) returns void language sql as $$
+  select public.iam_track(jsonb_build_array(
+           jsonb_build_object('campaign_id', p_campaign_id, 'kind', p_kind, 'at', test.ms())))
+$$;
+
 do $$
+declare
+  v_all text := 'select, insert, update, delete, truncate, references, trigger';
 begin
   assert (select count(*) from pg_proc
-           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 4,
-         'four functions, no duplicates';
+           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 5,
+         'five functions, no duplicates';
   assert (select bool_and(relrowsecurity) from pg_class
            where oid in ('public.iam_campaigns'::regclass, 'public.iam_events'::regclass)),
          'RLS on campaigns and events';
   assert (select count(*) from pg_policies where tablename in ('iam_campaigns', 'iam_events')) = 0,
          'no policy on campaigns or events';
   assert (select bool_and(prosecdef and 'search_path=""' = any (proconfig)) from pg_proc
-           where oid in ('public.iam_campaigns_for(jsonb)'::regprocedure, 'public.iam_track(uuid, text)'::regprocedure)),
+           where oid in ('public.iam_campaigns_for(jsonb)'::regprocedure, 'public.iam_track(jsonb)'::regprocedure)),
          'iam_campaigns_for and iam_track are security definer with an empty search_path';
+  assert (select not prosecdef and 'search_path=""' = any (proconfig) from pg_proc
+           where oid = 'public.iam_prune_events(interval)'::regprocedure),
+         'iam_prune_events runs as its caller, with an empty search_path';
   assert has_function_privilege('anon', 'public.iam_campaigns_for(jsonb)', 'execute')
          and has_function_privilege('authenticated', 'public.iam_campaigns_for(jsonb)', 'execute'),
          'anon and authenticated may call iam_campaigns_for';
-  assert not has_function_privilege('anon', 'public.iam_track(uuid, text)', 'execute')
-         and has_function_privilege('authenticated', 'public.iam_track(uuid, text)', 'execute'),
+  assert not has_function_privilege('anon', 'public.iam_track(jsonb)', 'execute')
+         and has_function_privilege('authenticated', 'public.iam_track(jsonb)', 'execute'),
          'only authenticated may call iam_track';
-  assert not has_table_privilege('anon', 'public.iam_campaigns', 'select, insert, update, delete, truncate, references, trigger')
-         and not has_table_privilege('authenticated', 'public.iam_campaigns', 'select, insert, update, delete, truncate, references, trigger')
-         and not has_table_privilege('anon', 'public.iam_events', 'select, insert, update, delete, truncate, references, trigger')
-         and not has_table_privilege('authenticated', 'public.iam_events', 'select, insert, update, delete, truncate, references, trigger'),
-         'anon and authenticated have no privilege on campaigns or events';
+  assert not has_function_privilege('anon', 'public.iam_prune_events(interval)', 'execute')
+         and not has_function_privilege('authenticated', 'public.iam_prune_events(interval)', 'execute')
+         and has_function_privilege('service_role', 'public.iam_prune_events(interval)', 'execute'),
+         'only service_role (and postgres) may call iam_prune_events';
+  assert not has_table_privilege('anon', 'public.iam_campaigns', v_all)
+         and not has_table_privilege('authenticated', 'public.iam_campaigns', v_all)
+         and not has_table_privilege('anon', 'public.iam_events', v_all)
+         and not has_table_privilege('authenticated', 'public.iam_events', v_all)
+         and not has_table_privilege('anon', 'public.iam_campaign_stats', v_all)
+         and not has_table_privilege('authenticated', 'public.iam_campaign_stats', v_all),
+         'anon and authenticated have no privilege on campaigns, events or stats';
+  assert (select 'security_invoker=true' = any (reloptions) from pg_class
+           where oid = 'public.iam_campaign_stats'::regclass),
+         'iam_campaign_stats reads as its caller';
+  assert (select count(*) from pg_indexes
+           where tablename = 'iam_events' and indexdef like '%(campaign_id, created_at)') = 1,
+         'an index led by campaign_id';
 end
 $$;
 
@@ -166,6 +209,7 @@ begin
       '42501');
     perform test.expect_error($q$update public.iam_events set kind = 'click'$q$, '42501');
     perform test.expect_error('delete from public.iam_events', '42501');
+    perform test.expect_error('select * from public.iam_campaign_stats', '42501');
     perform test.act_as('postgres');
   end loop;
   assert (select count(*) from public.iam_campaigns where active) = 1, 'the campaign is untouched';
@@ -178,30 +222,177 @@ $$;
 -- iam_track
 -- =============================================================================
 
-\echo '== iam_track records for the signed-in caller only'
+\echo '== iam_track records a batch for the signed-in caller, skipping bad elements'
 do $$
 declare
   v_id uuid;
+  v_ok jsonb;
+  v_bad jsonb;
 begin
   insert into public.iam_campaigns (layout, title, active) values ('modal', 'Tracked', true) returning id into v_id;
+  v_ok := jsonb_build_object('campaign_id', v_id, 'kind', 'impression', 'at', test.ms());
 
   perform test.act_as('anon');
-  perform test.expect_error(format($q$select public.iam_track(%L, 'impression')$q$, v_id), '42501');
+  perform test.expect_error(format($q$select public.iam_track(%L)$q$, jsonb_build_array(v_ok)), '42501');
   perform test.act_as('authenticated', md5('alice')::uuid);
-  perform public.iam_track(v_id, 'impression');
-  perform public.iam_track(v_id, 'click');
-  perform public.iam_track(v_id, 'dismiss');
-  perform public.iam_track(gen_random_uuid(), 'impression');
-  perform test.expect_error(format($q$select public.iam_track(%L, 'view')$q$, v_id), '23514');
-  perform test.expect_error(format($q$select public.iam_track(%L, null)$q$, v_id), '23502');
+  perform public.iam_track(jsonb_build_array(
+    v_ok,
+    v_ok || '{"kind": "click"}',
+    v_ok || '{"kind": "dismiss"}',
+    v_ok || jsonb_build_object('campaign_id', upper(v_id::text)),     -- a uuid in capitals is still one
+    v_ok || jsonb_build_object('campaign_id', gen_random_uuid()),     -- an unknown campaign
+    v_ok || '{"kind": "view"}',
+    v_ok || '{"kind": null}',
+    v_ok - 'kind',
+    v_ok || '{"campaign_id": "not-a-uuid"}',
+    v_ok || '{"campaign_id": 5}',
+    v_ok - 'campaign_id',
+    v_ok || '{"at": "2026-01-01T00:00:00Z"}',                         -- not milliseconds
+    v_ok || '{"at": null}',
+    v_ok - 'at',
+    '"impression"'::jsonb, '5'::jsonb, 'null'::jsonb, '[]'::jsonb, '{}'::jsonb
+  ));
+  foreach v_bad in array array['{}', '"x"', 'null', '[]']::jsonb[] loop
+    perform public.iam_track(v_bad);
+  end loop;
+  perform public.iam_track(null);
   perform test.act_as('postgres');
 
   assert (select array_agg(kind order by kind) from public.iam_events
            where campaign_id = v_id and user_id = md5('alice')::uuid)
-         = array['click', 'dismiss', 'impression'],
-         'the three kinds, as alice';
-  assert (select count(*) from public.iam_events) = 3,
-         'nothing for anon, an unknown campaign or an unknown kind';
+         = array['click', 'dismiss', 'impression', 'impression'],
+         'the good elements, as alice';
+  assert (select count(*) from public.iam_events) = 4,
+         'nothing for anon, an unknown campaign or a malformed element';
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== iam_track keeps the app''s time within the last 7 days'
+do $$
+declare
+  v_id uuid;
+begin
+  insert into public.iam_campaigns (layout, title, active) values ('modal', 'Timed', true) returning id into v_id;
+
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  perform public.iam_track((select jsonb_agg(jsonb_build_object('campaign_id', v_id, 'kind', kind, 'at', at)
+                                             order by n)
+                              from (values (1, 'impression', test.ms(now() - interval '1 hour')),
+                                           (2, 'click', test.ms(now() - interval '30 days')),
+                                           (3, 'dismiss', test.ms(now() + interval '1 day')),
+                                           (4, 'impression', -1e30),
+                                           (5, 'click', 1e30)) t(n, kind, at)));
+  perform test.act_as('postgres');
+
+  assert (select count(*) from public.iam_events) = 5, 'all five recorded';
+  assert (select abs(extract(epoch from created_at - (now() - interval '1 hour'))) < 0.001
+            from public.iam_events where kind = 'impression' and created_at > now() - interval '1 day'),
+         'an hour ago stays an hour ago';
+  assert (select count(*) from public.iam_events where created_at = now() - interval '7 days') = 2,
+         '30 days ago and the distant past count as 7 days ago';
+  assert (select count(*) from public.iam_events where created_at = now()) = 2,
+         'tomorrow and the distant future count as now';
+  assert (select bool_and(received_at = now()) from public.iam_events), 'received now';
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== iam_track keeps at most 300 events per user in a rolling hour'
+do $$
+declare
+  v_id uuid;
+begin
+  insert into public.iam_campaigns (layout, title, active) values ('modal', 'Busy', true) returning id into v_id;
+
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  for i in 1..250 loop
+    perform test.track(v_id, 'impression');
+  end loop;
+  -- Backdated, as a client dodging the limit would send them.
+  perform public.iam_track((select jsonb_agg(jsonb_build_object('campaign_id', v_id, 'kind', 'click',
+                                                                'at', test.ms(now() - interval '2 days')))
+                              from generate_series(1, 100)));
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform test.track(v_id, 'impression');
+  perform test.act_as('postgres');
+
+  assert (select count(*) from public.iam_events where user_id = md5('alice')::uuid) = 300,
+         'alice''s first 300, in the order sent';
+  assert (select count(*) from public.iam_events where user_id = md5('alice')::uuid and kind = 'click') = 50,
+         'the first 50 of the last batch';
+  assert (select count(*) from public.iam_events where user_id = md5('bob')::uuid) = 1, 'bob has his own limit';
+
+  update public.iam_events set received_at = now() - interval '61 minutes'
+   where user_id = md5('alice')::uuid and kind = 'impression';
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  for i in 1..260 loop
+    perform test.track(v_id, 'dismiss');
+  end loop;
+  perform test.act_as('postgres');
+  assert (select count(*) from public.iam_events where user_id = md5('alice')::uuid and kind = 'dismiss') = 250,
+         'events received over an hour ago free their room';
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== iam_prune_events deletes old events, for service_role'
+do $$
+declare
+  v_id uuid;
+  v_alice uuid := md5('alice')::uuid;
+begin
+  insert into public.iam_campaigns (layout, title, active) values ('modal', 'Old', true) returning id into v_id;
+  insert into public.iam_events (campaign_id, user_id, kind, created_at) values
+    (v_id, v_alice, 'impression', now() - interval '200 days'),
+    (v_id, v_alice, 'impression', now() - interval '10 days'),
+    (v_id, v_alice, 'impression', now() - interval '1 day');
+
+  perform test.act_as('anon');
+  perform test.expect_error('select public.iam_prune_events()', '42501');
+  perform test.act_as('authenticated', v_alice);
+  perform test.expect_error('select public.iam_prune_events()', '42501');
+  perform test.act_as('service_role');
+  assert public.iam_prune_events() = 1, '180 days by default';
+  perform test.act_as('postgres');
+  assert public.iam_prune_events('5 days') = 1, 'or any age';
+  assert public.iam_prune_events() = 0, 'nothing left that old';
+  assert (select count(*) from public.iam_events) = 1, 'the newest is kept';
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== iam_campaign_stats sums events per campaign and UTC day'
+do $$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_alice uuid := md5('alice')::uuid;
+  v_bob uuid := md5('bob')::uuid;
+  v_rows jsonb;
+begin
+  insert into public.iam_campaigns (layout, title) values ('modal', 'A') returning id into v_a;
+  insert into public.iam_campaigns (layout, title) values ('modal', 'B') returning id into v_b;
+  insert into public.iam_events (campaign_id, user_id, kind, created_at) values
+    (v_a, v_alice, 'impression', '2026-03-01 00:10+00'),
+    (v_a, v_alice, 'impression', '2026-03-01 12:00+00'),
+    (v_a, v_alice, 'click',      '2026-03-01 12:01+00'),
+    (v_a, v_bob,   'impression', '2026-03-01 20:00-03'), -- 23:00 UTC
+    (v_a, v_bob,   'dismiss',    '2026-03-01 21:30-03'), -- 00:30 UTC, the next day
+    (v_b, v_bob,   'impression', '2026-03-01 08:00+00');
+
+  select jsonb_agg(to_jsonb(s) - 'campaign_id' || jsonb_build_object('title', c.title) order by c.title, s.day)
+    into v_rows
+    from public.iam_campaign_stats s join public.iam_campaigns c on c.id = s.campaign_id;
+  assert v_rows = '[
+    {"title": "A", "day": "2026-03-01", "impressions": 3, "clicks": 1, "click_through_rate": 0.3333, "dismissals": 0, "unique_users": 2},
+    {"title": "A", "day": "2026-03-02", "impressions": 0, "clicks": 0, "click_through_rate": null, "dismissals": 1, "unique_users": 0},
+    {"title": "B", "day": "2026-03-01", "impressions": 1, "clicks": 0, "click_through_rate": 0.0000, "dismissals": 0, "unique_users": 1}
+  ]'::jsonb, format('per campaign and UTC day, got %s', v_rows);
+
+  perform test.act_as('service_role');
+  assert (select count(*) from public.iam_campaign_stats) = 3, 'service_role reads it';
+  perform test.act_as('postgres');
   truncate public.iam_campaigns cascade;
 end
 $$;
@@ -658,17 +849,17 @@ begin
 
   perform test.act_as('authenticated', v_alice);
   assert test.titles() = array['Twice', 'Hourly', 'Until click', 'Uncapped'], 'nothing seen yet';
-  perform public.iam_track(v_twice, 'impression');
-  perform public.iam_track(v_twice, 'click');
-  perform public.iam_track(v_hourly, 'impression');
-  perform public.iam_track(v_click, 'impression');
-  perform public.iam_track(v_click, 'dismiss');
-  perform public.iam_track(v_free, 'impression');
-  perform public.iam_track(v_free, 'click');
+  perform test.track(v_twice, 'impression');
+  perform test.track(v_twice, 'click');
+  perform test.track(v_hourly, 'impression');
+  perform test.track(v_click, 'impression');
+  perform test.track(v_click, 'dismiss');
+  perform test.track(v_free, 'impression');
+  perform test.track(v_free, 'click');
   assert test.titles() = array['Twice', 'Until click', 'Uncapped'],
          'one impression of two (a click is not one); hourly just seen; a dismiss is not a click';
-  perform public.iam_track(v_twice, 'impression');
-  perform public.iam_track(v_click, 'click');
+  perform test.track(v_twice, 'impression');
+  perform test.track(v_click, 'click');
   assert test.titles() = array['Uncapped'], 'two impressions of two; clicked';
 
   perform test.act_as('postgres');

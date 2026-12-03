@@ -126,7 +126,7 @@ class _DefaultContent extends StatelessWidget {
             imageUrl,
             fit: BoxFit.cover,
             excludeFromSemantics: true,
-            // shortcut: no disk cache; the offline cache is #8.
+            // Offline and not warmed by a fetch: shown without it.
             errorBuilder: (_, _, _) => const SizedBox.shrink(),
           );
     final text = Column(

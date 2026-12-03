@@ -25,16 +25,18 @@ update iam_campaigns
   swipe, the back button or a tap outside it.
 
 Only impressions count toward `max_impressions` and `min_interval`, and only
-clicks toward `stop_after_click`. Dismissals are recorded for the metrics
-([#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7)) and cap nothing.
+clicks toward `stop_after_click`. Dismissals are recorded for the
+[metrics](metrics.md) and cap nothing.
 
 ## Where the caps hold
 
-**On the server, for signed-in users.** The client sends each impression,
-click and dismissal to `iam_track`, which stores it in `iam_events` with the
-caller's `auth.uid()`. `iam_campaigns_for` leaves out every campaign the
-caller has reached the cap of, so the cap holds on every device of that user
-and after a reinstall.
+**On the server, for signed-in users.** The client queues each impression,
+click and dismissal on the device, with the time it happened, and sends the
+queue to `iam_track` in one call ([Offline](offline.md#events)).
+`iam_track` stores the events in `iam_events` with the caller's
+`auth.uid()`. `iam_campaigns_for` leaves out every campaign the caller has
+reached the cap of, so the cap holds on every device of that user and after
+a reinstall.
 
 **On the device, for everyone.** The client also counts, per campaign, the
 impressions, the last impression and whether it was clicked, and keeps them
@@ -67,13 +69,15 @@ and `stopAfterClick`.
 | `campaign_id` | `uuid` | The campaign; deleting it deletes its events |
 | `user_id` | `uuid` | The user, from `auth.uid()`; deleting the user deletes their events |
 | `kind` | `text` | `impression`, `click` or `dismiss` |
-| `created_at` | `timestamptz` | When it was recorded |
+| `created_at` | `timestamptz` | When it happened, by the device's clock, within the last 7 days |
+| `received_at` | `timestamptz` | When the server got it, for the rate limit |
 
 Like `iam_campaigns`, it has row level security on, no policies and no grants
 to `anon` or `authenticated`: apps can neither read it nor insert into it.
-They write through `iam_track(p_campaign_id uuid, p_kind text)`, which only
-`authenticated` may call. An unknown campaign records nothing; an unknown
-kind raises.
+They write through `iam_track(p_events jsonb)`, a batch that only
+`authenticated` may call. A malformed element or an unknown campaign is
+skipped. See [Metrics](metrics.md#how-events-arrive) for the format, the
+clamp on the time and the rate limit.
 
 ## Limits
 
@@ -83,13 +87,15 @@ kind raises.
 - **Between fetches a device counts only its own impressions.** A user who
   saw a campaign on another device in the meantime may see it again here
   until the next fetch (start, sign-in or `fetch()`) leaves it out.
-- **An event that fails to send is lost.** Offline, the device still caps;
-  the server learns nothing of it. Queuing events offline is
-  [#8](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/8).
+- **Events sent late count late elsewhere.** Offline, the device still caps,
+  and its events wait in a queue (the user's newest 100) until the network
+  is back. Until then, the user's other devices do not count them.
 - **A device clock set back** counts as time passed, so it cannot hide a
   campaign until the clock catches up.
 - **When the device's store cannot be read or written**, the caps hold in
   memory until the app closes, and messages still show.
-- **No rate limit on `iam_track` and no retention for `iam_events` yet.**
-  A signed-in client can only add events as itself, which caps itself and
-  can skew the metrics. Both are [#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7).
+- **Past 300 events per user in an hour, `iam_track` drops the rest.** A
+  dropped impression does not cap on the server. See
+  [Metrics](metrics.md#how-events-arrive).
+- **Pruning old events resets the caps** they counted toward on the server.
+  See [Retention](metrics.md#retention).

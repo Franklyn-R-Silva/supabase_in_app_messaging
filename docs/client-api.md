@@ -24,12 +24,13 @@ runApp(MaterialApp(navigatorKey: navigatorKey, home: const HomePage()));
 | `builder` | `InAppMessageBuilder?` | `null` | Replaces the content of any layout, as in `showInAppMessage`. Return null to keep the default for a message. |
 | `shouldShow` | `bool Function(InAppMessage)?` | `null` | Return false to refuse a message. See [Vetoing a message](#vetoing-a-message). |
 
-`initialize` is async: it loads what this device has shown, for the
-[frequency caps](frequency-caps.md), from `shared_preferences`, then starts
-the first fetch in the background and returns without waiting for the
-network. It never throws: when the device's store cannot be read, the caps
-on this device hold in memory until the app closes. Call it in an async
-`main` before `runApp`.
+`initialize` is async: it loads what this device kept for the signed-in user
+from `shared_preferences` (the campaigns last fetched, what was shown, for
+the [frequency caps](frequency-caps.md), and the events not sent yet; see
+[Offline](offline.md)), then starts the first fetch in the background and
+returns without waiting for the network. It never throws: when the device's
+store cannot be read, all of this holds in memory until the app closes. Call
+it in an async `main` before `runApp`.
 `InAppMessaging` is a plain class, not a singleton: keep the instance it
 returns and pass it where you need it.
 
@@ -45,7 +46,9 @@ returns and pass it where you need it.
 ## Fetching
 
 `fetch()` calls `iam_campaigns_for` with this context and keeps the campaigns
-in memory, in the order it returns them, which is the priority order:
+in memory, in the order it returns them, which is the priority order. It also
+caches them on the device, warms their images in memory and sends the
+[events waiting](offline.md#events) to be sent:
 
 ```json
 {"platform": "android", "app_version": "1.4.0", "locale": "pt-BR"}
@@ -61,14 +64,15 @@ cannot show (an unknown layout, a missing title) is skipped.
 You rarely call it yourself. The client fetches:
 
 - right after `initialize`;
-- after each sign-in, sign-out or switch to another user. The campaigns
-  fetched for the previous user are dropped first, so they are never shown
-  to the next one, even when the new fetch fails.
+- after each sign-in, sign-out or switch to another user. The previous
+  user's campaigns are first swapped for the ones cached for the new user
+  (none, the first time), so they are never shown to the next one, even
+  when the new fetch fails.
 
 Call `fetch()` to refresh, or to find out why a fetch failed. Calls that
 overlap share one request, so a call right after `initialize` costs
 nothing extra. It throws when the fetch fails, and keeps the campaigns
-fetched before:
+fetched or cached before:
 
 - a `PostgrestException` when the database rejects the call, for example
   when `iam_campaigns_for` does not exist;
@@ -91,11 +95,13 @@ messaging.trigger('purchase_done');
 events include `event` and whose `ends_at` has not passed, with
 `showInAppMessage` on your navigator.
 
-`app_open` is triggered for you after the first successful fetch (as soon as
-your navigator is mounted, if the fetch ends first, for example behind a
-splash screen), and each
-time the app is shown again after being hidden (not on a focus change such
-as pulling down the notification shade).
+`app_open` is triggered for you after the first fetch (as soon as your
+navigator is mounted, if the fetch ends first, for example behind a splash
+screen): on the fetched campaigns when it succeeds, and on the cached ones
+when it fails, as at an [offline launch](offline.md#launching-offline). With
+nothing cached, it waits for the first fetch that succeeds. It is also
+triggered each time the app is shown again after being hidden (not on a
+focus change such as pulling down the notification shade).
 
 Nothing is shown, and the event is dropped rather than queued, when:
 
@@ -113,9 +119,10 @@ count of occurrences: count on the device and fire your own event, such as
 A campaign for `app_open` shows on every start and resume unless it has a
 [frequency cap](frequency-caps.md). The client counts each impression and
 url-button click on the device, per user, and skips a campaign that reached
-its cap; for a signed-in user it also records each impression, click and
-dismissal with `iam_track`, so the cap holds on every device. A campaign
-the cap skips is not offered to `shouldShow`.
+its cap; for a signed-in user it also queues each impression, click and
+dismissal and sends them to `iam_track` in batches, so the cap holds on
+every device and the [metrics](metrics.md) count them. A campaign the cap
+skips is not offered to `shouldShow`.
 
 ### Suppressing messages
 

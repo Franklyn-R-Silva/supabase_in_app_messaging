@@ -133,7 +133,7 @@ plus Google Analytics for audiences and events, only to show a card.
 | | Without it | What `supabase_in_app_messaging` adds |
 |---|---|---|
 | An announcements table the app reads | Every client downloads every row, audience included, and filters on the device | Postgres picks the campaigns; each client sees only its own |
-| Firebase In-App Messaging | A second backend, its console and SDK beside Supabase; messages drawn natively, outside your Flutter theme | The same model in your database, edited in Studio, drawn by Flutter widgets you can replace |
+| Firebase In-App Messaging | A second backend, its console and SDK, and Google Analytics beside Supabase; native templates unless you draw and report each message yourself; Android and iOS only | The same model in your database, edited in Studio, drawn by Flutter widgets you can replace, on every Flutter platform |
 | A dialog coded into the app | A store release to change the text or stop showing it | A row update, picked up on the next fetch |
 
 ### When something else is enough
@@ -245,13 +245,27 @@ function `anon` can execute. That is expected: it is the only way in.
 | [Frequency caps](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/frequency-caps.md) | `max_impressions`, `min_interval`, `stop_after_click`, where they are counted, `iam_events` |
 | [The client API](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md) | `initialize`, fetching, triggers, `app_open`, suppressing and vetoing messages |
 | [Campaigns](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md) | Every column, the audience, schedule and priority, buttons, trigger events, what the app receives |
+| [Recipes](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/recipes.md) | An onboarding tip, a rating prompt, a new feature announcement and an update prompt, as SQL and Dart to copy |
 | [Widgets](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/widgets.md) | `tryParse`, `showInAppMessage`, the three layouts, theming, the builder, accessibility |
 | [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md) | What clients can and cannot do, the claimed context, `service_role` |
+| [Coming from Firebase In-App Messaging](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/migrating-from-firebase.md) | The API and the console side by side, layouts, caps, targeting, analytics, how to switch |
 
 **With an AI assistant:** point the agent at
 [`llms.txt`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/llms.txt),
 an index of these pages, so it answers from the current API instead of
 guessing.
+
+## Coming from Firebase In-App Messaging
+
+`triggerEvent` becomes `trigger`, and `setMessagesSuppressed` the
+`messagesSuppressed` property. Campaigns move from the Firebase console to
+rows of `iam_campaigns`, with the card, modal and banner layouts; the
+image-only one has no equivalent. Firebase's per-device frequency limit
+becomes caps per user and per device, which are off until you set them.
+Audiences are signed-in users or lists of users instead of Analytics
+audiences, and impressions, clicks and dismissals land in `iam_events`, in
+your database.
+→ [The API side by side, and how to switch](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/migrating-from-firebase.md)
 
 ## FAQ
 
@@ -295,6 +309,19 @@ opens nothing itself — call `url_launcher`, or your router for a deep link.
 
 Any `http://` or `https://` URL, such as a public Supabase Storage bucket's.
 An image that fails to load is left out and the message is shown without it.
+
+### Can a message be only an image?
+
+Not as a layout: every campaign has a title, which names the message for
+screen readers, so Firebase's image-only layout has no equivalent. A `modal`
+with an `image_url` and a short title comes closest, or a `builder` that draws
+only the image.
+
+### How many people saw a campaign?
+
+For signed-in users, `iam_events` has a row per impression, click and
+dismissal; count them in the SQL editor. Signed-out users send nothing.
+→ [Analytics and `iam_events`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/migrating-from-firebase.md#analytics-and-iam_events)
 
 ### Is there an admin UI?
 

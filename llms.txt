@@ -12,6 +12,7 @@ Install with `flutter pub add supabase_in_app_messaging` and import `package:sup
 - Buttons: at most two, each `{"text", "action": "dismiss"}` or `{"text", "action": "url", "url"}`. A check constraint rejects anything else.
 - `InAppMessage.tryParse(json)` reads one element of that array. It never throws and returns null when this version cannot show it (not an object, missing id or title, unknown layout); a malformed button is dropped.
 - `showInAppMessage(context, message, {onUrl, builder})` shows it (banner at the top, modal in the middle, card at the bottom) and completes with the tapped `InAppMessageButton`, or null when dismissed by swipe, back or a tap outside. A url button hands its url to `onUrl`; the package opens nothing itself. `builder` replaces the content of any layout and returns null to keep the default.
+- Coming from `firebase_in_app_messaging`: `triggerEvent(e)` is `trigger(e)` and `setMessagesSuppressed(b)` is `messagesSuppressed = b`; analytics events trigger nothing, only `trigger` and `app_open` do. Layouts are `banner`, `modal` and `card`, with no image-only one. There are no caps by default, where Firebase shows a campaign once per device: `max_impressions = 1` keeps that. Both packages export `InAppMessage`.
 
 ## Docs
 
@@ -20,8 +21,10 @@ Install with `flutter pub add supabase_in_app_messaging` and import `package:sup
 - [The client API](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/docs/client-api.md): initialize, fetching, triggers, app_open, suppressing and vetoing messages
 - [Frequency caps](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/docs/frequency-caps.md): The three cap columns, where they are counted, iam_events and iam_track
 - [Campaigns](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/docs/campaigns.md): Every column, the audience, schedule and priority, buttons, trigger events, what the app receives
+- [Recipes](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/docs/recipes.md): An onboarding tip, a rating prompt, a new feature announcement and an update prompt, as SQL and Dart to copy
 - [Widgets](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/docs/widgets.md): tryParse, showInAppMessage, the three layouts, theming, the builder, accessibility
 - [Security model](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/docs/security.md): What clients can and cannot do, the claimed context, service_role
+- [Coming from Firebase In-App Messaging](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/docs/migrating-from-firebase.md): The API and the console side by side, layouts, caps, targeting, analytics, how to switch
 - [Example](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/example/lib/main.dart): A one-screen app that shows a campaign as a banner, a modal and a card
 
 ## Package

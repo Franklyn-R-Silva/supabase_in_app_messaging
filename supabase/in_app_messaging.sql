@@ -166,9 +166,11 @@ alter table public.iam_campaigns
   add constraint iam_campaigns_translations_valid
     check (public.iam_translations_valid(translations, buttons));
 
--- No policies on purpose: only iam_campaigns_for reads this table.
+-- No policies on purpose: only iam_campaigns_for reads this table for apps.
+-- service_role (server code with the secret key) manages it.
 alter table public.iam_campaigns enable row level security;
-revoke all on table public.iam_campaigns from public, anon, authenticated;
+revoke all on table public.iam_campaigns from public, anon, authenticated, service_role;
+grant select, insert, update, delete on table public.iam_campaigns to service_role;
 
 -- =============================================================================
 -- Events
@@ -198,7 +200,9 @@ create index if not exists iam_events_campaign_created on public.iam_events (cam
 -- No policies on purpose: only iam_track writes it, and only
 -- iam_campaigns_for and iam_campaign_stats read it.
 alter table public.iam_events enable row level security;
-revoke all on table public.iam_events from public, anon, authenticated;
+-- service_role reads them and deletes old ones, and does no more.
+revoke all on table public.iam_events from public, anon, authenticated, service_role;
+grant select, delete on table public.iam_events to service_role;
 
 -- The one-event version that the batch below replaced.
 drop function if exists public.iam_track(uuid, text);
@@ -277,7 +281,8 @@ select campaign_id,
        count(distinct user_id) filter (where kind = 'impression') as unique_users
   from public.iam_events
  group by campaign_id, day;
-revoke all on table public.iam_campaign_stats from public, anon, authenticated;
+revoke all on table public.iam_campaign_stats from public, anon, authenticated, service_role;
+grant select on table public.iam_campaign_stats to service_role;
 
 -- =============================================================================
 -- What the caller may see
@@ -354,15 +359,22 @@ $$;
 -- Who may call what
 -- =============================================================================
 
--- Supabase grants execute on new functions to anon and authenticated by
--- default, so revoking from public alone is not enough. iam_buttons_valid and
--- iam_translations_valid keep their grants: the check constraints run them as
--- whoever writes a campaign.
-revoke all on function public.iam_campaigns_for(jsonb) from public, anon, authenticated;
-grant execute on function public.iam_campaigns_for(jsonb) to anon, authenticated;
+-- Older Supabase projects grant execute on new functions to anon,
+-- authenticated and service_role by default, so revoking from public alone is
+-- not enough. service_role too: the grants below give back what it needs, so
+-- it has the same in a project with default grants and in one without.
+revoke all on function
+  public.iam_buttons_valid(jsonb),
+  public.iam_translations_valid(jsonb, jsonb),
+  public.iam_campaigns_for(jsonb),
+  public.iam_track(jsonb),
+  public.iam_prune_events(interval)
+  from public, anon, authenticated, service_role;
+-- The check constraints run these as whoever writes a campaign.
+grant execute on function public.iam_buttons_valid(jsonb), public.iam_translations_valid(jsonb, jsonb)
+  to service_role;
+grant execute on function public.iam_campaigns_for(jsonb) to anon, authenticated, service_role;
 -- Signed-out users send no events.
-revoke all on function public.iam_track(jsonb) from public, anon, authenticated;
 grant execute on function public.iam_track(jsonb) to authenticated;
 -- For a scheduled job, not for apps.
-revoke all on function public.iam_prune_events(interval) from public, anon, authenticated;
 grant execute on function public.iam_prune_events(interval) to service_role;

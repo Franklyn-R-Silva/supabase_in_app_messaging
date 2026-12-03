@@ -104,24 +104,8 @@ order of the list carries the priority. The caps are sent so that the device
 enforces them between fetches and for signed-out users. `ends_at` is sent so that a copy cached
 on the device stops showing the campaign offline.
 
-## Recipe: an update prompt
+## Recipes
 
-Android users below 2.10.0 see this modal on app open until they update:
-
-```sql
-insert into iam_campaigns (layout, title, body, buttons, platforms, max_app_version, priority, active)
-values (
-  'modal',
-  'Update available',
-  'This version will stop working soon. Update to keep going.',
-  '[{"text": "Update", "action": "url", "url": "https://play.google.com/store/apps/details?id=com.example.app"},
-    {"text": "Not now", "action": "dismiss"}]',
-  '{android}',
-  '2.10.0',
-  100,
-  true
-);
-```
-
-Add the same row with `'{ios}'` and the App Store link for iOS. A high
-`priority` puts it before any other `app_open` campaign.
+An update prompt, an onboarding tip, a rating prompt and a new feature
+announcement, each as one insert and the app code that shows it, are in
+[Recipes](recipes.md).

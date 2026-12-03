@@ -21,8 +21,14 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # The pure Dart client: supabase_flutter apps pass Supabase.instance.client,
+  # which is this package's SupabaseClient. 2.3.0 is the first with the
+  # accessToken option (third-party auth), which the client checks.
+  supabase: ^2.3.0
 
 dev_dependencies:
+  fake_async: ^1.3.0
   flutter_lints: ">=5.0.0 <7.0.0"
   flutter_test:
     sdk: flutter
+  http: ^1.0.0

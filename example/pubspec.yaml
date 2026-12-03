@@ -1,0 +1,17 @@
+name: supabase_in_app_messaging_example
+description: Shows a campaign as a banner, a modal and a card with supabase_in_app_messaging.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.8.0
+  flutter: ">=3.32.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  supabase_in_app_messaging:
+    path: ../
+
+dev_dependencies:
+  flutter_lints: ">=5.0.0 <7.0.0"

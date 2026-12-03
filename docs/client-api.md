@@ -1,0 +1,137 @@
+# The client API
+
+## InAppMessaging.initialize
+
+```dart
+final navigatorKey = GlobalKey<NavigatorState>();
+
+final messaging = InAppMessaging.initialize(
+  Supabase.instance.client,
+  appVersion: '1.4.0',
+  navigatorKey: navigatorKey,
+  onUrl: (url) => launchUrl(Uri.parse(url)),
+);
+
+runApp(MaterialApp(navigatorKey: navigatorKey, home: const HomePage()));
+```
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `client` | `SupabaseClient` | *required* | The client that calls `iam_campaigns_for`. Its signed-in user decides which campaigns come back. |
+| `appVersion` | `String` | *required* | Sent to the database as `app_version`, for campaigns with a minimum app version. From `package_info_plus` or your build config. |
+| `navigatorKey` | `GlobalKey<NavigatorState>` | *required* | The key your `MaterialApp` uses. Messages are shown on its navigator. |
+| `onUrl` | `ValueChanged<String>?` | `null` | Called with the url of a url button the user tapped. Your app opens it. |
+| `builder` | `InAppMessageBuilder?` | `null` | Replaces the content of any layout, as in `showInAppMessage`. Return null to keep the default for a message. |
+| `shouldShow` | `bool Function(InAppMessage)?` | `null` | Return false to refuse a message. See [Vetoing a message](#vetoing-a-message). |
+
+`initialize` starts the first fetch in the background and returns at once.
+`InAppMessaging` is a plain class, not a singleton: keep the instance it
+returns and pass it where you need it.
+
+## InAppMessaging
+
+| Member | Returns | Description |
+| --- | --- | --- |
+| `fetch()` | `Future<void>` | Fetches the campaigns again. See [Fetching](#fetching). |
+| `trigger(event)` | `void` | Shows the campaign for `event`, if there is one. See [Triggers](#triggers). |
+| `messagesSuppressed` | `bool` | While true, nothing is shown. See [Suppressing messages](#suppressing-messages). |
+| `dispose()` | `void` | Stops watching sign-ins and the app lifecycle, and drops the campaigns. |
+
+## Fetching
+
+`fetch()` calls `iam_campaigns_for` with this context and keeps the campaigns
+in memory, in the order it returns them, which is the priority order:
+
+```json
+{"platform": "android", "app_version": "1.4.0"}
+```
+
+`platform` is one of `android`, `ios`, `web`, `macos`, `windows` and `linux`.
+Each element is read with `InAppMessage.tryParse`, and what this version
+cannot show (an unknown layout, a missing title) is skipped.
+
+You rarely call it yourself. The client fetches:
+
+- right after `initialize`;
+- after each sign-in, sign-out or switch to another user. The campaigns
+  fetched for the previous user are dropped first, so they are never shown
+  to the next one, even when the new fetch fails.
+
+Call `fetch()` to refresh, or to find out why a fetch failed. Calls that
+overlap share one request, so a call right after `initialize` costs
+nothing extra. It throws when the fetch fails, and keeps the campaigns
+fetched before:
+
+- a `PostgrestException` when the database rejects the call, for example
+  when `iam_campaigns_for` does not exist;
+- a network error, such as `ClientException` or `SocketException`;
+- an `AuthException` when the session has expired and cannot be refreshed,
+  for example offline;
+- a `TimeoutException` after 30 seconds;
+- a `FormatException` when the response is not a JSON array.
+
+The fetches the client starts on its own drop their errors: the next change
+of user or `fetch()` tries again.
+
+## Triggers
+
+```dart
+messaging.trigger('purchase_done');
+```
+
+`trigger(event)` shows the first campaign, in priority order, whose trigger
+events include `event` and whose `ends_at` has not passed, with
+`showInAppMessage` on your navigator.
+
+`app_open` is triggered for you after the first successful fetch, and each
+time the app is shown again after being hidden (not on a focus change such
+as pulling down the notification shade).
+
+Nothing is shown, and the event is dropped rather than queued, when:
+
+- no campaign has the event, or the campaigns have not arrived yet;
+- a message is already on screen: at most one shows at a time;
+- `messagesSuppressed` is true;
+- `shouldShow` refused every campaign for the event;
+- the navigator is not mounted yet.
+
+Triggers are event names only. There is no "on the third launch" or other
+count of occurrences: count on the device and fire your own event, such as
+`trigger('third_launch')`.
+
+There are no frequency caps yet, so a campaign for `app_open` shows on every
+start and resume.
+
+### Suppressing messages
+
+Like Firebase's `setMessagesSuppressed`, set `messagesSuppressed` on screens
+that must not be interrupted, such as checkout or a video, and clear it when
+leaving them:
+
+```dart
+@override
+void initState() {
+  super.initState();
+  messaging.messagesSuppressed = true;
+}
+
+@override
+void dispose() {
+  messaging.messagesSuppressed = false;
+  super.dispose();
+}
+```
+
+A message already on screen stays.
+
+### Vetoing a message
+
+`shouldShow` is called with each campaign that matches the event, in
+priority order, until one is accepted. Return false to refuse a message, for
+example an upgrade offer to someone who already upgraded:
+
+```dart
+shouldShow: (message) => !(isPro && message.id == upgradeCampaignId),
+```
+
+A refused campaign is skipped, and the next one for the event is offered.

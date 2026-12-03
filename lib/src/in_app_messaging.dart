@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase/supabase.dart';
 
 import 'in_app_message.dart';
@@ -12,7 +14,7 @@ import 'show_in_app_message.dart';
 ///
 /// ```dart
 /// final navigatorKey = GlobalKey<NavigatorState>();
-/// final messaging = InAppMessaging.initialize(
+/// final messaging = await InAppMessaging.initialize(
 ///   Supabase.instance.client,
 ///   appVersion: '1.4.0',
 ///   navigatorKey: navigatorKey,
@@ -31,6 +33,7 @@ class InAppMessaging {
     this._onUrl,
     this._builder,
     this._shouldShow,
+    this._prefs,
   ) : _user = _userOf(_client) {
     // Shown again after being hidden, not a focus change such as the
     // notification shade.
@@ -46,6 +49,7 @@ class InAppMessaging {
   }
 
   static const _fetchTimeout = Duration(seconds: 30);
+  static const _seenKey = 'supabase_in_app_messaging.seen';
 
   final SupabaseClient _client;
   final String _appVersion;
@@ -53,6 +57,11 @@ class InAppMessaging {
   final ValueChanged<String>? _onUrl;
   final InAppMessageBuilder? _builder;
   final bool Function(InAppMessage message)? _shouldShow;
+  // Null when the store could not be read: the caps then hold until the app
+  // closes.
+  final SharedPreferences? _prefs;
+  // What this device saw, per storage key (project and user), per campaign.
+  final _seen = <String, Map<String, _Seen>>{};
   late final AppLifecycleListener _lifecycle;
   StreamSubscription<AuthState>? _auth;
   // Whose campaigns these are, as the auth listener last saw it.
@@ -64,9 +73,11 @@ class InAppMessaging {
   bool _showing = false;
   bool _disposed = false;
 
-  /// Starts fetching the campaigns for [client]'s signed-in user in the
-  /// background and returns at once. When that first fetch succeeds,
-  /// `app_open` is triggered.
+  /// Loads what this device has shown, for the frequency caps, then starts
+  /// fetching the campaigns for [client]'s signed-in user in the background
+  /// and returns without waiting for the network. When that first fetch
+  /// succeeds, `app_open` is triggered. It never throws: when the device's
+  /// store cannot be read, the caps on this device hold until the app closes.
   ///
   /// [appVersion] is sent to `iam_campaigns_for` with the platform, for
   /// campaigns that target a minimum app version or some platforms.
@@ -81,16 +92,23 @@ class InAppMessaging {
   ///
   /// Each sign-in, sign-out or switch to another user drops the campaigns
   /// fetched so far and fetches again. Call [dispose] when done with it.
-  static InAppMessaging initialize(
+  static Future<InAppMessaging> initialize(
     SupabaseClient client, {
     required String appVersion,
     required GlobalKey<NavigatorState> navigatorKey,
     ValueChanged<String>? onUrl,
     InAppMessageBuilder? builder,
     bool Function(InAppMessage message)? shouldShow,
-  }) {
-    // AppLifecycleListener needs it, also before runApp.
+  }) async {
+    // AppLifecycleListener and the store need it, also before runApp.
     WidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      // The store keeps the caps across launches; without it they still
+      // hold in memory, and messages still show.
+    }
     return InAppMessaging._(
       client,
       appVersion,
@@ -98,6 +116,7 @@ class InAppMessaging {
       onUrl,
       builder,
       shouldShow,
+      prefs,
     ).._fetchInBackground();
   }
 
@@ -196,8 +215,15 @@ class InAppMessaging {
   /// * no campaign has [event], or the campaigns have not arrived yet;
   /// * a message is already on screen: only one shows at a time;
   /// * [messagesSuppressed] is set;
+  /// * every campaign for [event] reached its frequency cap;
   /// * the `shouldShow` callback refused every campaign for [event];
   /// * the navigator is not mounted yet.
+  ///
+  /// The caps count on this device, per user, what was shown and whether a
+  /// url button was tapped; the server also leaves out what a signed-in user
+  /// has seen enough of, on any device. For a signed-in user, the client
+  /// also records each impression, click (a url button) and dismissal (any
+  /// other way of closing) with `iam_track`.
   ///
   /// `app_open` is triggered for you after the first fetch (once the
   /// navigator is mounted, if the fetch ends first) and each time the app is
@@ -210,24 +236,98 @@ class InAppMessaging {
     final context = _navigatorKey.currentContext;
     if (context == null || _showing || messagesSuppressed) return;
     final now = DateTime.now();
+    final user = _userOf(_client);
+    final seen = _seenBy(user);
     final message = _messages
         .where(
           (m) =>
               m.triggerEvents.contains(event) &&
               (m.endsAt?.isAfter(now) ?? true) &&
+              !(seen[m.id]?.caps(m, now) ?? false) &&
               (_shouldShow?.call(m) ?? true),
         )
         .firstOrNull;
     if (message == null) return;
     _showing = true;
+    _record(user, message.id, 'impression');
     unawaited(
-      showInAppMessage(
-        context,
-        message,
-        onUrl: _onUrl,
-        builder: _builder,
-      ).whenComplete(() => _showing = false),
+      showInAppMessage(context, message, onUrl: _onUrl, builder: _builder)
+          .then(
+            (button) => _record(
+              user,
+              message.id,
+              button?.url == null ? 'dismiss' : 'click',
+            ),
+          )
+          .whenComplete(() => _showing = false),
     );
+  }
+
+  // Per project and user, so that one user's caps never apply to another.
+  String _keyFor(String? user) => '$_seenKey:${_client.rest.url}:${user ?? ''}';
+
+  Map<String, _Seen> _seenBy(String? user) {
+    final key = _keyFor(user);
+    return _seen[key] ??= _load(key);
+  }
+
+  Map<String, _Seen> _load(String key) {
+    try {
+      final json = jsonDecode(_prefs?.getString(key) ?? '{}');
+      if (json is Map<String, Object?>) {
+        return {
+          for (final MapEntry(:key, :value) in json.entries)
+            key: ?_Seen.fromJson(value),
+        };
+      }
+    } catch (_) {
+      // Unreadable: the caps on this device start over.
+    }
+    return {};
+  }
+
+  // Counts [kind] for [user]'s caps on this device and, when [user] is still
+  // the one signed in, on the server.
+  void _record(String? user, String campaignId, String kind) {
+    final seen = _seenBy(user);
+    final before = seen[campaignId];
+    if (kind == 'impression') {
+      seen[campaignId] = _Seen(
+        (before?.impressions ?? 0) + 1,
+        DateTime.now(),
+        before?.clicked ?? false,
+      );
+    } else if (kind == 'click') {
+      before?.clicked = true;
+    }
+    if (kind != 'dismiss') unawaited(_save(user));
+    if (user != null && user == _userOf(_client)) {
+      // Errors are dropped: the caps on this device still hold.
+      // shortcut: an event that fails to send is lost; the offline event
+      // queue is #8.
+      _client
+          .rpc(
+            'iam_track',
+            params: {'p_campaign_id': campaignId, 'p_kind': kind},
+          )
+          .ignore();
+    }
+  }
+
+  // shortcut: the counts of campaigns that ended are never removed; prune
+  // them if apps run thousands of campaigns.
+  Future<void> _save(String? user) async {
+    try {
+      await _prefs?.setString(
+        _keyFor(user),
+        jsonEncode({
+          for (final MapEntry(:key, :value) in _seenBy(user).entries)
+            key: value.toJson(),
+        }),
+      );
+    } catch (_) {
+      // Best effort: the caps still hold until the app closes.
+    }
   }
 
   /// Stops watching sign-ins and the app lifecycle and drops the campaigns.
@@ -237,5 +337,42 @@ class InAppMessaging {
     _messages = const [];
     _lifecycle.dispose();
     unawaited(_auth?.cancel());
+  }
+}
+
+// What this device saw of one campaign, for its frequency cap.
+class _Seen {
+  _Seen(this.impressions, this.last, this.clicked);
+
+  static _Seen? fromJson(Object? json) => switch (json) {
+    {
+      'impressions': final int impressions,
+      'last': final int last,
+      'clicked': final bool clicked,
+    } =>
+      _Seen(impressions, DateTime.fromMillisecondsSinceEpoch(last), clicked),
+    _ => null,
+  };
+
+  final int impressions;
+  // When the last impression was.
+  final DateTime last;
+  // Whether a url button was tapped.
+  bool clicked;
+
+  Map<String, Object?> toJson() => {
+    'impressions': impressions,
+    'last': last.millisecondsSinceEpoch,
+    'clicked': clicked,
+  };
+
+  // Whether [message] has reached its cap. A clock set back counts as time
+  // passed, so it cannot hide a message until the clock catches up.
+  bool caps(InAppMessage message, DateTime now) {
+    final max = message.maxImpressions;
+    final interval = message.minInterval;
+    return (max != null && impressions >= max) ||
+        (interval != null && now.difference(last).abs() < interval) ||
+        (message.stopAfterClick && clicked);
   }
 }

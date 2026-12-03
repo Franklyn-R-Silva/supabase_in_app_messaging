@@ -21,6 +21,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  shared_preferences: ^2.3.0
   # The pure Dart client: supabase_flutter apps pass Supabase.instance.client,
   # which is this package's SupabaseClient. 2.2.4 is the first with private
   # Realtime channels.
@@ -32,3 +33,4 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   http: ^1.0.0
+  shared_preferences_platform_interface: ^2.4.0

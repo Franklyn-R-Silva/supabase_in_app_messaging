@@ -14,6 +14,9 @@ const campaign = <String, Object?>{
   ],
   'trigger_events': ['app_open', 'purchase_done'],
   'ends_at': '2026-12-31T23:59:59+00:00',
+  'max_impressions': 3,
+  'min_interval_seconds': 86400.5,
+  'stop_after_click': true,
 };
 
 void main() {
@@ -30,6 +33,9 @@ void main() {
     ]);
     expect(message.triggerEvents, ['app_open', 'purchase_done']);
     expect(message.endsAt, DateTime.utc(2026, 12, 31, 23, 59, 59));
+    expect(message.maxImpressions, 3);
+    expect(message.minInterval, const Duration(days: 1, milliseconds: 500));
+    expect(message.stopAfterClick, isTrue);
   });
 
   test('fills in what may be null or missing', () {
@@ -40,12 +46,37 @@ void main() {
       'buttons': null,
       'trigger_events': null,
       'ends_at': null,
+      'max_impressions': null,
+      'min_interval_seconds': null,
+      'stop_after_click': null,
     })!;
     expect(message.body, '');
     expect(message.imageUrl, isNull);
     expect(message.buttons, isEmpty);
     expect(message.triggerEvents, ['app_open']);
     expect(message.endsAt, isNull);
+    expect(message.maxImpressions, isNull);
+    expect(message.minInterval, isNull);
+    expect(message.stopAfterClick, isFalse);
+  });
+
+  test('reads a cap it cannot use as no cap', () {
+    for (final (max, interval) in [
+      (0, 0),
+      (-1, -1),
+      ('3', '60'),
+      (2.5, double.infinity),
+    ]) {
+      final message = InAppMessage.tryParse({
+        ...campaign,
+        'max_impressions': max,
+        'min_interval_seconds': interval,
+        'stop_after_click': 'true',
+      })!;
+      expect(message.maxImpressions, isNull, reason: '$max');
+      expect(message.minInterval, isNull, reason: '$interval');
+      expect(message.stopAfterClick, isFalse);
+    }
   });
 
   test('leaves out malformed buttons and keeps the rest', () {

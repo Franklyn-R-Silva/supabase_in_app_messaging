@@ -39,6 +39,9 @@ class InAppMessage {
     this.buttons = const [],
     this.triggerEvents = const ['app_open'],
     this.endsAt,
+    this.maxImpressions,
+    this.minInterval,
+    this.stopAfterClick = false,
   });
 
   /// Parses one element of the array `iam_campaigns_for` returns.
@@ -58,6 +61,8 @@ class InAppMessage {
     final buttons = json['buttons'];
     final events = json['trigger_events'];
     final endsAt = json['ends_at'];
+    final maxImpressions = json['max_impressions'];
+    final minInterval = json['min_interval_seconds'];
     return InAppMessage(
       id: id,
       layout: layout,
@@ -72,6 +77,13 @@ class InAppMessage {
           ? events.whereType<String>().toList()
           : const ['app_open'],
       endsAt: endsAt is String ? DateTime.tryParse(endsAt) : null,
+      maxImpressions: maxImpressions is int && maxImpressions > 0
+          ? maxImpressions
+          : null,
+      minInterval: minInterval is num && minInterval.isFinite && minInterval > 0
+          ? Duration(microseconds: (minInterval * 1e6).round())
+          : null,
+      stopAfterClick: json['stop_after_click'] == true,
     );
   }
 
@@ -114,4 +126,13 @@ class InAppMessage {
 
   /// When the campaign ends, or null if it runs until switched off.
   final DateTime? endsAt;
+
+  /// How many times one user may see it, or null for no limit.
+  final int? maxImpressions;
+
+  /// The least time between two impressions, or null for none.
+  final Duration? minInterval;
+
+  /// Whether it stops showing once a url button of it was tapped.
+  final bool stopAfterClick;
 }

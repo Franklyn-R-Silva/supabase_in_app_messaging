@@ -10,11 +10,17 @@ What clients can and cannot do, with the anon or authenticated key:
   way.
 - **They can call `iam_campaigns_for`**, and get the campaigns they may see
   right now.
-- **Signed-in users can call `iam_track`**, which records an impression,
-  click or dismissal of a campaign as their own `auth.uid()`. Nobody can
-  record an event for someone else or read one back. There is no rate limit
-  on it yet
-  ([#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7)).
+- **Signed-in users can call `iam_track`**, which records a batch of
+  impressions, clicks and dismissals as their own `auth.uid()`. Nobody can
+  record an event for someone else or read one back. It keeps at most 300
+  events per user in any rolling hour and drops the rest silently, so one
+  client cannot flood the table. The time of each event comes from the
+  device, clamped to the last 7 days, and moves only that user's own caps
+  and [metrics](metrics.md).
+- **They cannot read `iam_campaign_stats`**, the metrics view: it reads with
+  the caller's rights (`security_invoker`) and `anon` and `authenticated`
+  have no grant on it. **Nor can they call `iam_prune_events`**, which only
+  `service_role` and `postgres` may.
 
 Nothing else.
 
@@ -39,6 +45,11 @@ call the function with any context. So:
   `signed_in` as readable by anyone.
 - Never put a secret, a coupon meant for one person or a private URL in a
   campaign whose audience is not `users`.
+
+**The device caches what it fetched.** The campaigns, and the events not
+sent yet, are stored unencrypted in `shared_preferences`, per project and
+per user ([Offline](offline.md)). They are never shown to another user, but
+anyone with access to the device's files can read them.
 
 **`service_role` keeps full access** to the table, for seeding scripts, CI and
 edge functions. Its key bypasses row level security, so it must never ship in

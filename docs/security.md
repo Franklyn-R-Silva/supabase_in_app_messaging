@@ -51,9 +51,12 @@ sent yet, are stored unencrypted in `shared_preferences`, per project and
 per user ([Offline](offline.md)). They are never shown to another user, but
 anyone with access to the device's files can read them.
 
-**`service_role` keeps full access** to the table, for seeding scripts, CI and
-edge functions. Its key bypasses row level security, so it must never ship in
-an app.
+**`service_role` gets what server code needs**, for seeding scripts, CI and
+edge functions: it reads and writes `iam_campaigns`, reads and deletes
+`iam_events`, reads `iam_campaign_stats`, and calls `iam_campaigns_for` and
+`iam_prune_events`. The script grants these by name, so a newer project
+without Supabase's default grants on `public` has the same as an older one.
+Its key bypasses row level security, so it must never ship in an app.
 
 Report a vulnerability privately, as
 [SECURITY.md](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/SECURITY.md)

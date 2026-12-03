@@ -1,16 +1,22 @@
 -- Tests for supabase/in_app_messaging.sql on a plain Postgres. Run it with
--- tool/test_sql.sh. The first part stands in for what a Supabase project
--- already has; it is not part of what users install.
+-- tool/test_sql.sh, which runs it twice, each time in a new database: with
+-- default_grants on, then off. The first part stands in for what a Supabase
+-- project already has; it is not part of what users install.
 
 set client_min_messages = warning;
+\echo '== default grants:' :default_grants
 
 -- =============================================================================
 -- Supabase stand-ins
 -- =============================================================================
 
+-- Roles belong to the cluster: the second pass finds them already there.
+select not exists (select from pg_roles where rolname = 'anon') as create_roles \gset
+\if :create_roles
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;
+\endif
 
 create schema auth;
 grant usage on schema auth to anon, authenticated, service_role;
@@ -20,11 +26,14 @@ $$;
 create table auth.users (id uuid primary key);
 insert into auth.users (id) values (md5('alice')::uuid), (md5('bob')::uuid);
 
--- What a Supabase project grants on new objects in public, so the script's
--- revokes are really exercised.
+-- What an older Supabase project grants on new objects in public, so the
+-- script's revokes are really exercised. New projects grant nothing, so the
+-- pass without them exercises the script's own grants.
+\if :default_grants
 alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
 alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+\endif
 
 -- =============================================================================
 -- Helpers
@@ -176,6 +185,20 @@ begin
          and not has_table_privilege('anon', 'public.iam_campaign_stats', v_all)
          and not has_table_privilege('authenticated', 'public.iam_campaign_stats', v_all),
          'anon and authenticated have no privilege on campaigns, events or stats';
+  -- The same in both passes: what server code needs, no more.
+  assert (select string_agg(c.relname || ':' || a.privilege_type, ' ' order by c.relname, a.privilege_type)
+            from pg_class c, aclexplode(c.relacl) a
+           where c.oid in ('public.iam_campaigns'::regclass, 'public.iam_events'::regclass,
+                           'public.iam_campaign_stats'::regclass)
+             and a.grantee = 'service_role'::regrole)
+         = 'iam_campaign_stats:SELECT iam_campaigns:DELETE iam_campaigns:INSERT iam_campaigns:SELECT '
+           'iam_campaigns:UPDATE iam_events:DELETE iam_events:SELECT',
+         'service_role manages campaigns, reads and deletes events, and reads stats';
+  assert (select string_agg(proname, ' ' order by proname) from pg_proc
+           where pronamespace = 'public'::regnamespace and proname like 'iam\_%'
+             and has_function_privilege('service_role', oid, 'execute'))
+         = 'iam_buttons_valid iam_campaigns_for iam_prune_events iam_translations_valid',
+         'service_role may call every function but iam_track';
   assert (select 'security_invoker=true' = any (reloptions) from pg_class
            where oid = 'public.iam_campaign_stats'::regclass),
          'iam_campaign_stats reads as its caller';
@@ -333,6 +356,26 @@ begin
   assert (select count(*) from public.iam_events where user_id = md5('alice')::uuid and kind = 'dismiss') = 250,
          'events received over an hour ago free their room';
   truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== service_role manages campaigns'
+do $$
+declare
+  v_id uuid;
+begin
+  perform test.act_as('service_role');
+  -- The check constraints call iam_buttons_valid and iam_translations_valid
+  -- as service_role.
+  insert into public.iam_campaigns (layout, title, buttons, translations)
+    values ('modal', 'Hi', '[{"text": "OK", "action": "dismiss"}]',
+            '{"pt": {"title": "Oi", "buttons": ["Ok"]}}')
+    returning id into v_id;
+  update public.iam_campaigns set active = true where id = v_id;
+  assert (select active from public.iam_campaigns where id = v_id), 'reads campaigns';
+  assert (select count(*) from public.iam_events) = 0, 'reads events';
+  delete from public.iam_campaigns where id = v_id;
+  perform test.act_as('postgres');
 end
 $$;
 

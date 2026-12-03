@@ -367,9 +367,13 @@ $$;
 -- travels over the socket. Clients can receive on that topic and cannot send
 -- on it, so no one can fake the signal and make every app fetch at once.
 -- Plain Postgres has no realtime schema: run this file again after enabling it.
+-- An older Realtime without realtime.send or realtime.topic gets nothing
+-- either: a trigger calling a missing send would make every campaign edit fail.
 do $install$
 begin
-  if to_regclass('realtime.messages') is null then
+  if to_regclass('realtime.messages') is null
+     or to_regprocedure('realtime.send(jsonb,text,text,boolean)') is null
+     or to_regprocedure('realtime.topic()') is null then
     return;
   end if;
 

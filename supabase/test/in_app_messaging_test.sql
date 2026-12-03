@@ -968,6 +968,20 @@ create table realtime.messages (
 );
 alter table realtime.messages enable row level security;
 grant all on realtime.messages to anon, authenticated;
+
+\echo '== realtime.messages without realtime.send and realtime.topic, as in an older Realtime, installs nothing about live updates'
+\ir ../in_app_messaging.sql
+do $$
+declare
+  v_id uuid;
+begin
+  assert to_regprocedure('public.iam_notify_changed()') is null, 'no trigger function';
+  assert not exists (select from pg_trigger where tgname = 'iam_campaigns_changed'), 'no trigger';
+  insert into public.iam_campaigns (layout, title) values ('modal', 'Still editable') returning id into v_id;
+  delete from public.iam_campaigns where id = v_id;
+end
+$$;
+
 -- The topic the channel joined, which Realtime sets on the connection.
 create function realtime.topic() returns text language sql stable as $$
   select nullif(current_setting('realtime.topic', true), '')

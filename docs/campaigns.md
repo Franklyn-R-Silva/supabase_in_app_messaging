@@ -24,6 +24,9 @@ the table: they call `iam_campaigns_for` and get back only what they may show.
 | `platforms` | `text[]` | null | Any of `android`, `ios`, `web`, `macos`, `windows`, `linux`; null is all |
 | `min_app_version` | `text` | null | `major.minor.patch`; null is every version |
 | `max_app_version` | `text` | null | `major.minor.patch`, exclusive: shown below it. Above `min_app_version` when both are set |
+| `max_impressions` | `integer` | null | Shown at most this many times to one user; null is no limit ([frequency caps](frequency-caps.md)) |
+| `min_interval` | `interval` | null | At least this long between two impressions, such as `'1 day'`; null is none |
+| `stop_after_click` | `boolean` | `false` | Never shown again once the user tapped one of its url buttons |
 
 Check constraints reject a value the app could not show — an unknown layout, a
 blank title, a third button, a `users` audience with no users — when you save
@@ -52,6 +55,8 @@ nothing.
 - The audience matches: `everyone` always; `signed_in` when the caller has a
   session; `users` when the caller's `auth.uid()` is in `user_ids`.
 - `platforms` is null, or lists the `platform` the context sends.
+- The signed-in caller has not reached its frequency cap, counting what
+  `iam_track` recorded on any device.
 - `min_app_version` is null, or the context's `app_version` is that version or
   later; and `max_app_version` is null, or the version is below it. Versions compare as numbers, so `2.10.0` is after `2.9.0`; a
   pre-release or build suffix is ignored (`2.10.0-beta` counts as `2.10.0`).
@@ -86,13 +91,17 @@ select iam_campaigns_for('{"platform": "android", "app_version": "2.10.0"}');
       {"text": "Not now", "action": "dismiss"}
     ],
     "trigger_events": ["app_open", "purchase_done"],
-    "ends_at": "2026-12-31T23:59:59+00:00"
+    "ends_at": "2026-12-31T23:59:59+00:00",
+    "max_impressions": 3,
+    "min_interval_seconds": 86400,
+    "stop_after_click": true
   }
 ]
 ```
 
 The audience, `starts_at`, `priority` and `active` stay on the server; the
-order of the list carries the priority. `ends_at` is sent so that a copy cached
+order of the list carries the priority. The caps are sent so that the device
+enforces them between fetches and for signed-out users. `ends_at` is sent so that a copy cached
 on the device stops showing the campaign offline.
 
 ## Recipe: an update prompt

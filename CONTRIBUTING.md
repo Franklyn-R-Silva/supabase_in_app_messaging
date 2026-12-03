@@ -166,6 +166,32 @@ both up to date. A tag can be moved to point at other code; a SHA cannot.
 
 ## For maintainers
 
+### Releasing
+
+1. In one commit, set `version:` in `pubspec.yaml` and make the top heading of
+   `CHANGELOG.md` `## X.Y.Z`, crediting outside contributors.
+2. Merge it, then push the tag:
+
+   ```sh
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+   The `Release` workflow (`.github/workflows/release.yaml`) refuses a tag
+   that does not match `pubspec.yaml` or whose version is not the top heading
+   of `CHANGELOG.md`, re-runs analyze, the Dart suite and the SQL suite,
+   publishes to pub.dev (automated publishing through the `pub.dev`
+   environment, no secret involved), and then creates the GitHub Release from
+   the changelog section plus GitHub's generated notes, grouped by PR label
+   (`.github/release.yml`). A version with a `-` (`0.2.0-dev`) is marked as a
+   prerelease. Label PRs as they merge and the notes sort themselves.
+3. Do not run `flutter pub publish` by hand: the tag does it, and a version
+   already on pub.dev makes the workflow fail. The one exception is the very
+   first version, because pub.dev only enables automated publishing for a
+   package that already exists. That publish, and the pub.dev and GitHub
+   settings automated publishing needs, are listed in
+   [#23](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/23).
+
 ### Dependency updates
 
 Dependabot opens PRs monthly for the GitHub Actions and for the pub

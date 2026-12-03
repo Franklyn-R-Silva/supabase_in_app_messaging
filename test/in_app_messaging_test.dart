@@ -18,22 +18,25 @@ import 'package:supabase_in_app_messaging/supabase_in_app_messaging.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  // The iam_campaigns_for calls, and the bodies of the iam_track calls,
-  // which always fail as if offline. Other calls, such as the sign-out,
-  // succeed with an empty response.
+  // The iam_campaigns_for calls and the bodies of the iam_track calls, which
+  // get what respond and respondTrack return. Other calls, such as the
+  // sign-out, succeed with an empty response.
   final requests = <http.Request>[];
   final tracked = <Object?>[];
   late FutureOr<http.Response> Function() respond;
+  late FutureOr<http.Response> Function() respondTrack;
   final httpClient = MockClient((request) async {
-    if (request.url.path.endsWith('/rpc/iam_track')) {
-      tracked.add(jsonDecode(request.body));
-      throw http.ClientException('offline');
-    }
-    if (!request.url.path.endsWith('/rpc/iam_campaigns_for')) {
+    if (!request.url.path.endsWith('/rpc/iam_campaigns_for') &&
+        !request.url.path.endsWith('/rpc/iam_track')) {
       return http.Response('', 204, request: request);
     }
-    requests.add(request);
-    final response = await respond();
+    final track = request.url.path.endsWith('/rpc/iam_track');
+    if (track) {
+      tracked.add(jsonDecode(request.body));
+    } else {
+      requests.add(request);
+    }
+    final response = await (track ? respondTrack() : respond());
     // postgrest reads response.request, which a bare Response lacks.
     return http.Response(
       response.body,
@@ -133,10 +136,21 @@ void main() {
 
   final message = find.byType(Dialog);
 
+  // Where the device keeps [name] for [user] ('' when signed out) of a
+  // project.
+  String keyOf(String name, String user, {String project = 'project'}) =>
+      'supabase_in_app_messaging.$name:https://$project.supabase.co/rest/v1:$user';
+
+  // What is stored at [key], decoded.
+  Future<Object?> stored(String key) async {
+    final json = (await SharedPreferences.getInstance()).getString(key);
+    return json == null ? null : jsonDecode(json);
+  }
+
   setUp(() async {
     requests.clear();
     tracked.clear();
-    respond = () => throw http.ClientException('offline');
+    respond = respondTrack = () => throw http.ClientException('offline');
     SharedPreferences.setMockInitialValues({});
     await client.auth.signOut();
   });
@@ -221,8 +235,10 @@ void main() {
       await expectLater((await init()).fetch(), throwsFormatException);
     });
 
-    testWidgets('a sign-in, a sign-out or another user drops the campaigns '
-        'and fetches again', (tester) async {
+    testWidgets('a sign-in, a sign-out or another user swaps in that user\'s '
+        'cached campaigns, never the last user\'s, and fetches again', (
+      tester,
+    ) async {
       respond = () => json([
         campaign('anon', events: ['promo']),
       ]);
@@ -241,9 +257,15 @@ void main() {
       await expectShown('anon');
 
       respond = () => throw http.ClientException('offline');
+      await expectLater(
+        messaging.fetch(),
+        throwsA(isA<http.ClientException>()),
+      );
+      await expectShown('anon');
+
       await signIn('user-a');
       await tester.pumpAndSettle();
-      expect(requests, hasLength(2));
+      expect(requests, hasLength(3));
       await expectShown(null);
 
       respond = () => json([
@@ -251,14 +273,22 @@ void main() {
       ]);
       await signIn('user-b');
       await tester.pumpAndSettle();
-      expect(requests, hasLength(3));
+      expect(requests, hasLength(4));
       await expectShown('b');
 
       respond = () => throw http.ClientException('offline');
       await client.auth.signOut();
       await tester.pumpAndSettle();
-      expect(requests, hasLength(4));
-      await expectShown(null);
+      expect(requests, hasLength(5));
+      await expectShown('anon');
+
+      expect(await stored(keyOf('campaigns', '')), [
+        campaign('anon', events: ['promo']),
+      ]);
+      expect(await stored(keyOf('campaigns', 'user-a')), isNull);
+      expect(await stored(keyOf('campaigns', 'user-b')), [
+        campaign('b', events: ['promo']),
+      ]);
     });
 
     testWidgets('a fetch that ends after a change of user fetches again for '
@@ -480,9 +510,8 @@ void main() {
   });
 
   group('frequency caps', () {
-    // What the device keeps for [user] ('' when signed out) of a project.
-    String keyOf(String user, {String project = 'project'}) =>
-        'supabase_in_app_messaging.seen:https://$project.supabase.co/rest/v1:$user';
+    String seenKey(String user, {String project = 'project'}) =>
+        keyOf('seen', user, project: project);
 
     // The stored counts of campaigns seen once, each [ago] ago.
     String seenOnce(Map<String, Duration> ago) => jsonEncode({
@@ -536,7 +565,7 @@ void main() {
     testWidgets('min_interval: not again until that long after the last '
         'impression', (tester) async {
       SharedPreferences.setMockInitialValues({
-        keyOf(''): seenOnce({
+        seenKey(''): seenOnce({
           'recent': const Duration(minutes: 59),
           'old': const Duration(minutes: 61),
         }),
@@ -578,8 +607,8 @@ void main() {
 
     testWidgets('counts per project and user, on disk', (tester) async {
       SharedPreferences.setMockInitialValues({
-        keyOf('', project: 'other'): seenOnce({'a': Duration.zero}),
-        keyOf('user-b'): seenOnce({'a': Duration.zero}),
+        seenKey('', project: 'other'): seenOnce({'a': Duration.zero}),
+        seenKey('user-b'): seenOnce({'a': Duration.zero}),
       });
       respond = () => json([
         {...campaign('a'), 'max_impressions': 1},
@@ -603,46 +632,15 @@ void main() {
       await expectShown(tester, messaging, null, event: 'app_open');
 
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getKeys(), {
-        keyOf('', project: 'other'),
-        keyOf('user-b'),
-        keyOf(''),
-        keyOf('user-a'),
+      expect(prefs.getKeys().where((key) => key.contains('.seen:')), {
+        seenKey('', project: 'other'),
+        seenKey('user-b'),
+        seenKey(''),
+        seenKey('user-a'),
       });
-      expect(jsonDecode(prefs.getString(keyOf('user-a'))!), {
+      expect(jsonDecode(prefs.getString(seenKey('user-a'))!), {
         'a': {'impressions': 1, 'last': isA<int>(), 'clicked': false},
       });
-    });
-
-    testWidgets('records impressions, clicks and dismissals with iam_track '
-        'when signed in, and drops its errors', (tester) async {
-      await signIn('user-a');
-      respond = () => json([
-        campaign('a', events: ['promo'], buttons: buttons),
-      ]);
-      final messaging = await start(tester);
-      Future<void> showAnd(Future<void> Function() close) async {
-        messaging.trigger('promo');
-        await tester.pumpAndSettle();
-        await close();
-        await tester.pumpAndSettle();
-      }
-
-      await showAnd(() => tester.tap(find.text('Open')));
-      await showAnd(() => tester.tap(find.text('Later')));
-      await showAnd(() async => navigatorKey.currentState!.pop());
-
-      expect(tracked, [
-        for (final kind in [
-          'impression',
-          'click',
-          'impression',
-          'dismiss',
-          'impression',
-          'dismiss',
-        ])
-          {'p_campaign_id': 'a', 'p_kind': kind},
-      ]);
     });
 
     testWidgets('sends no events when signed out', (tester) async {
@@ -651,8 +649,8 @@ void main() {
       await close(tester);
 
       expect(tracked, isEmpty);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString(keyOf('')), isNotNull, reason: 'counted here');
+      expect(await stored(keyOf('events', '')), isNull);
+      expect(await stored(seenKey('')), isNotNull, reason: 'counted here');
     });
 
     for (final reads in [true, false]) {
@@ -670,6 +668,211 @@ void main() {
         await expectShown(tester, messaging, null, event: 'app_open');
       });
     }
+  });
+
+  group('offline cache', () {
+    testWidgets('a launch with the network down shows the cached app_open '
+        'campaign, skipping one that ended or is capped', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        keyOf('campaigns', ''): jsonEncode([
+          campaign('ended', endsAt: '2000-01-01T00:00:00Z'),
+          {...campaign('capped'), 'max_impressions': 1},
+          campaign('a'),
+        ]),
+        keyOf('seen', ''): jsonEncode({
+          'capped': {'impressions': 1, 'last': 0, 'clicked': false},
+        }),
+        keyOf('campaigns', '', project: 'other'): jsonEncode([
+          campaign('other'),
+        ]),
+      });
+      await start(tester);
+
+      expect(requests, hasLength(1), reason: 'the fetch failed');
+      expect(find.text('Message a'), findsOneWidget);
+    });
+
+    testWidgets('with nothing cached, app_open waits for a fetch that '
+        'succeeds', (tester) async {
+      final messaging = await start(tester);
+      expect(message, findsNothing);
+
+      respond = () => json([campaign('a')]);
+      await messaging.fetch();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Message a'), findsOneWidget);
+    });
+
+    testWidgets('a fetch warms each image, quietly when it fails to load', (
+      tester,
+    ) async {
+      const url = 'https://example.invalid/a.png';
+      respond = () => json([
+        {
+          ...campaign('a', events: ['promo']),
+          'image_url': url,
+        },
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const Text('home')),
+      );
+      await (await init(key: navigatorKey)).fetch();
+
+      expect(imageCache.statusForKey(const NetworkImage(url)).pending, isTrue);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('event queue', () {
+    // An event as queued and sent; at any time unless [at] is given.
+    Map<String, Object?> event(String id, String kind, [Object? at]) => {
+      'campaign_id': id,
+      'kind': kind,
+      'at': at ?? isA<int>(),
+    };
+    final ok = http.Response('', 204);
+
+    testWidgets('events wait on disk while offline, with their time, and go '
+        'in one batch when the app is shown again', (tester) async {
+      void lifecycle(List<AppLifecycleState> states) =>
+          states.forEach(tester.binding.handleAppLifecycleStateChanged);
+      lifecycle([AppLifecycleState.resumed]);
+      await signIn('user-a');
+      respond = () => json([
+        campaign(
+          'a',
+          events: ['promo'],
+          buttons: [
+            {'text': 'Open', 'action': 'url', 'url': 'myapp://store'},
+            {'text': 'Later', 'action': 'dismiss'},
+          ],
+        ),
+      ]);
+      final messaging = await start(tester);
+      final before = DateTime.now().millisecondsSinceEpoch;
+      for (final close in [
+        () => tester.tap(find.text('Open')),
+        () => tester.tap(find.text('Later')),
+        () async => navigatorKey.currentState!.pop(),
+      ]) {
+        messaging.trigger('promo');
+        await tester.pumpAndSettle();
+        await close();
+        await tester.pumpAndSettle();
+      }
+      final at = inInclusiveRange(
+        before,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      final queued = [
+        for (final kind in [
+          'impression',
+          'click',
+          'impression',
+          'dismiss',
+          'impression',
+          'dismiss',
+        ])
+          event('a', kind, at),
+      ];
+      expect(await stored(keyOf('events', 'user-a')), queued);
+      expect(tracked.last, {'p_events': queued}, reason: 'each send failed');
+
+      tracked.clear();
+      respondTrack = () => ok;
+      lifecycle([
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(tracked, [
+        {'p_events': queued},
+      ]);
+      expect(await stored(keyOf('events', 'user-a')), isEmpty);
+    });
+
+    testWidgets('the queue survives a restart and goes after the first '
+        'fetch', (tester) async {
+      await signIn('user-a');
+      respond = () => json([campaign('a')]);
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const Text('home')),
+      );
+      final first = await InAppMessaging.initialize(
+        client,
+        appVersion: '1.2.3',
+        navigatorKey: navigatorKey,
+      );
+      await tester.pumpAndSettle();
+      await close(tester);
+      first.dispose();
+
+      // A new launch reads the store again.
+      SharedPreferences.resetStatic();
+      tracked.clear();
+      respond = () => json([]);
+      respondTrack = () => ok;
+      await init(key: navigatorKey);
+      await tester.pumpAndSettle();
+
+      expect(tracked, [
+        {
+          'p_events': [event('a', 'impression'), event('a', 'dismiss')],
+        },
+      ]);
+      expect(await stored(keyOf('events', 'user-a')), isEmpty);
+    });
+
+    testWidgets('keeps the newest 100 events', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        keyOf('events', 'user-a'): jsonEncode([
+          for (var i = 0; i < 100; i++) event('old', 'impression', i),
+        ]),
+      });
+      await signIn('user-a');
+      respond = () => json([campaign('a')]);
+      await start(tester);
+
+      final queue = await stored(keyOf('events', 'user-a')) as List<Object?>;
+      expect(queue, hasLength(100));
+      expect(queue.first, event('old', 'impression', 1));
+      expect(queue.last, event('a', 'impression'));
+    });
+
+    testWidgets('one send at a time; events queued during it go next', (
+      tester,
+    ) async {
+      final reply = Completer<http.Response>();
+      respondTrack = () => reply.future;
+      await signIn('user-a');
+      respond = () => json([campaign('a')]);
+      await start(tester);
+      await close(tester);
+      expect(tracked, [
+        {
+          'p_events': [event('a', 'impression')],
+        },
+      ]);
+
+      respondTrack = () => ok;
+      reply.complete(ok);
+      await tester.pumpAndSettle();
+
+      expect(tracked, [
+        {
+          'p_events': [event('a', 'impression')],
+        },
+        {
+          'p_events': [event('a', 'dismiss')],
+        },
+      ]);
+      expect(await stored(keyOf('events', 'user-a')), isEmpty);
+    });
   });
 
   testWidgets('dispose stops watching sign-ins and the lifecycle, and drops '

@@ -54,16 +54,19 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
 - **Audience, schedule and priority** — everyone, signed-in users or a list of
   users; platforms; an app version range, for "please update"; a start and an
   end; a switch that is off until you turn it on.
+- **Frequency caps** — at most N impressions per user, a minimum time
+  between two, or never again after a click. Counted on the server across
+  devices, and on the device when offline or signed out.
 - **Banner, modal or card** — Flutter widgets that follow your `Theme`, with
   a builder to replace any layout and keep the rest.
 - **Accessible** — announced to screen readers, dismissed by back as well as
   by swipe, scrolling at large text sizes, inside the safe area, readable on
   tablets.
-- **Locked down** — row level security on with no policies; the function is
-  the only thing a client can call, and invalid campaigns are rejected when
-  you save them.
+- **Locked down** — row level security on with no policies; two functions
+  are all a client can call, and invalid campaigns are rejected when you save
+  them.
 
-Coming in 0.1.0: frequency caps, metrics, an offline cache and live updates —
+Coming in 0.1.0: metrics, an offline cache and live updates —
 see the [roadmap](#roadmap).
 
 ## Quick start
@@ -97,7 +100,7 @@ values (
 ```dart
 final navigatorKey = GlobalKey<NavigatorState>();
 
-final messaging = InAppMessaging.initialize(
+final messaging = await InAppMessaging.initialize(
   Supabase.instance.client,
   appVersion: '1.4.0', // from package_info_plus or your build config
   navigatorKey: navigatorKey,
@@ -180,6 +183,7 @@ select iam_campaigns_for('{"platform": "android", "app_version": "2.10.0"}');
 | `starts_at`, `ends_at`, `active` | When it runs, and the switch, off by default |
 | `priority` | Higher shows first |
 | `trigger_events` | The app events that may show it; `app_open` by default |
+| `max_impressions`, `min_interval`, `stop_after_click` | How often one user sees it: at most N times, at least this long apart, or never after a click |
 
 A check constraint keeps every campaign showable — a known layout, a title, at
 most two well-formed buttons — so a typo is caught when you save it, not on the
@@ -220,7 +224,9 @@ showInAppMessage(
 - Clients **cannot read or write `iam_campaigns`**: row level security is on
   with no policies, and `anon` and `authenticated` have no privileges on it.
 - They **can call `iam_campaigns_for`**, a `security definer` function that
-  returns the campaigns meant for them. Nothing else.
+  returns the campaigns meant for them, and, when signed in, `iam_track`,
+  which records what they were shown as their own `auth.uid()`. Nothing
+  else.
 - **Who the user is comes from the JWT**, so a campaign for a list of users
   reaches only them.
 - **Platform and app version are claimed by the client.** They decide who is
@@ -236,6 +242,7 @@ function `anon` can execute. That is expected: it is the only way in.
 | | |
 |---|---|
 | [Getting started](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/getting-started.md) | Installing, running the SQL in the SQL editor or as a migration, the first campaign on screen |
+| [Frequency caps](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/frequency-caps.md) | `max_impressions`, `min_interval`, `stop_after_click`, where they are counted, `iam_events` |
 | [The client API](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md) | `initialize`, fetching, triggers, `app_open`, suppressing and vetoing messages |
 | [Campaigns](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md) | Every column, the audience, schedule and priority, buttons, trigger events, what the app receives |
 | [Widgets](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/widgets.md) | `tryParse`, `showInAppMessage`, the three layouts, theming, the builder, accessibility |
@@ -261,7 +268,8 @@ it as it is.
 `active` is true (it is off by default); `starts_at` has passed and `ends_at`
 has not; the audience matches (`signed_in` needs a session); the app version is
 inside `min_app_version` and `max_app_version`; and the app fires one of the
-campaign's `trigger_events` — `app_open` fires by itself. The client fetches on
+campaign's `trigger_events` — `app_open` fires by itself; and the user has not
+reached its frequency cap. The client fetches on
 launch and on sign-in or sign-out, so a campaign added while the app runs shows
 after the next launch.
 
@@ -306,7 +314,6 @@ messages are plain Flutter widgets.
 ## Roadmap
 
 Tracked in the [0.1.0 plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1):
-frequency caps ([#5](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/5)),
 impression, click and dismissal metrics ([#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7)),
 an offline cache ([#8](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/8)),
 live updates over Realtime ([#6](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/6)),

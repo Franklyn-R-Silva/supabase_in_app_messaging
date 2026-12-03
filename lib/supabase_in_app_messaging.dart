@@ -2,7 +2,7 @@
 /// shown inside the running app as a banner, modal or card.
 ///
 /// ```dart
-/// final messaging = InAppMessaging.initialize(
+/// final messaging = await InAppMessaging.initialize(
 ///   Supabase.instance.client,
 ///   appVersion: '1.4.0',
 ///   navigatorKey: navigatorKey, // the key your MaterialApp uses

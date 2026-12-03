@@ -13,8 +13,9 @@ not know — a campaign made for a newer version of the package is skipped, not
 shown broken. A malformed button is left out and the rest of the message kept.
 
 `InAppMessage` holds `id`, `layout`, `title`, `body`, `imageUrl`, `buttons`,
-`triggerEvents` and `endsAt`. You can also build one in code, for a test or a
-message that does not come from the database.
+`triggerEvents`, `endsAt` and the [frequency caps](frequency-caps.md)
+`maxImpressions`, `minInterval` and `stopAfterClick`. You can also build one in
+code, for a test or a message that does not come from the database.
 
 ## Showing it
 

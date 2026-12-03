@@ -17,6 +17,8 @@ grant usage on schema auth to anon, authenticated, service_role;
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
 $$;
+create table auth.users (id uuid primary key);
+insert into auth.users (id) values (md5('alice')::uuid), (md5('bob')::uuid);
 
 -- What a Supabase project grants on new objects in public, so the script's
 -- revokes are really exercised.
@@ -76,6 +78,22 @@ begin
 end
 $$;
 
+\echo '== upgrade a table made before frequency caps'
+alter table public.iam_campaigns drop column max_impressions, drop column min_interval, drop column stop_after_click;
+\ir ../in_app_messaging.sql
+do $$
+begin
+  assert (select count(*) from information_schema.columns
+           where table_schema = 'public' and table_name = 'iam_campaigns'
+             and column_name in ('max_impressions', 'min_interval', 'stop_after_click')) = 3,
+         'running the script again adds the cap columns';
+  assert (select count(*) from pg_constraint
+           where conrelid = 'public.iam_campaigns'::regclass
+             and conname in ('iam_campaigns_max_impressions_check', 'iam_campaigns_min_interval_check')) = 2,
+         'and their checks';
+end
+$$;
+
 -- The titles iam_campaigns_for gives the current role, in its order.
 create function test.titles(p_context jsonb default '{}') returns text[] language sql as $$
   select coalesce(array_agg(e ->> 'title' order by n), '{}')
@@ -85,21 +103,27 @@ $$;
 do $$
 begin
   assert (select count(*) from pg_proc
-           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 2,
-         'two functions, no duplicates';
-  assert (select relrowsecurity from pg_class where oid = 'public.iam_campaigns'::regclass),
-         'RLS on campaigns';
-  assert (select count(*) from pg_policies where tablename = 'iam_campaigns') = 0,
-         'no policy on campaigns';
-  assert (select prosecdef and 'search_path=""' = any (proconfig) from pg_proc
-           where oid = 'public.iam_campaigns_for(jsonb)'::regprocedure),
-         'iam_campaigns_for is security definer with an empty search_path';
+           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 3,
+         'three functions, no duplicates';
+  assert (select bool_and(relrowsecurity) from pg_class
+           where oid in ('public.iam_campaigns'::regclass, 'public.iam_events'::regclass)),
+         'RLS on campaigns and events';
+  assert (select count(*) from pg_policies where tablename in ('iam_campaigns', 'iam_events')) = 0,
+         'no policy on campaigns or events';
+  assert (select bool_and(prosecdef and 'search_path=""' = any (proconfig)) from pg_proc
+           where oid in ('public.iam_campaigns_for(jsonb)'::regprocedure, 'public.iam_track(uuid, text)'::regprocedure)),
+         'iam_campaigns_for and iam_track are security definer with an empty search_path';
   assert has_function_privilege('anon', 'public.iam_campaigns_for(jsonb)', 'execute')
          and has_function_privilege('authenticated', 'public.iam_campaigns_for(jsonb)', 'execute'),
          'anon and authenticated may call iam_campaigns_for';
+  assert not has_function_privilege('anon', 'public.iam_track(uuid, text)', 'execute')
+         and has_function_privilege('authenticated', 'public.iam_track(uuid, text)', 'execute'),
+         'only authenticated may call iam_track';
   assert not has_table_privilege('anon', 'public.iam_campaigns', 'select, insert, update, delete, truncate, references, trigger')
-         and not has_table_privilege('authenticated', 'public.iam_campaigns', 'select, insert, update, delete, truncate, references, trigger'),
-         'anon and authenticated have no privilege on campaigns';
+         and not has_table_privilege('authenticated', 'public.iam_campaigns', 'select, insert, update, delete, truncate, references, trigger')
+         and not has_table_privilege('anon', 'public.iam_events', 'select, insert, update, delete, truncate, references, trigger')
+         and not has_table_privilege('authenticated', 'public.iam_events', 'select, insert, update, delete, truncate, references, trigger'),
+         'anon and authenticated have no privilege on campaigns or events';
 end
 $$;
 
@@ -107,22 +131,63 @@ $$;
 -- The table is closed
 -- =============================================================================
 
-\echo '== anon and authenticated cannot read or write the table'
+\echo '== anon and authenticated cannot read or write the tables'
 do $$
 declare
   v_role text;
+  v_id uuid;
 begin
-  insert into public.iam_campaigns (layout, title, active) values ('modal', 'Hidden', true);
+  insert into public.iam_campaigns (layout, title, active) values ('modal', 'Hidden', true) returning id into v_id;
+  insert into public.iam_events (campaign_id, user_id, kind) values (v_id, md5('alice')::uuid, 'impression');
   foreach v_role in array array['anon', 'authenticated'] loop
     perform test.act_as(v_role, case when v_role = 'authenticated' then md5('alice')::uuid end);
     perform test.expect_error('select * from public.iam_campaigns', '42501');
     perform test.expect_error($q$insert into public.iam_campaigns (layout, title) values ('modal', 'x')$q$, '42501');
     perform test.expect_error('update public.iam_campaigns set active = false', '42501');
     perform test.expect_error('delete from public.iam_campaigns', '42501');
+    perform test.expect_error('select * from public.iam_events', '42501');
+    perform test.expect_error(
+      format($q$insert into public.iam_events (campaign_id, user_id, kind) values (%L, %L, 'click')$q$, v_id, md5('alice')),
+      '42501');
+    perform test.expect_error($q$update public.iam_events set kind = 'click'$q$, '42501');
+    perform test.expect_error('delete from public.iam_events', '42501');
     perform test.act_as('postgres');
   end loop;
   assert (select count(*) from public.iam_campaigns where active) = 1, 'the campaign is untouched';
-  truncate public.iam_campaigns;
+  assert (select count(*) from public.iam_events where kind = 'impression') = 1, 'the event is untouched';
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+-- =============================================================================
+-- iam_track
+-- =============================================================================
+
+\echo '== iam_track records for the signed-in caller only'
+do $$
+declare
+  v_id uuid;
+begin
+  insert into public.iam_campaigns (layout, title, active) values ('modal', 'Tracked', true) returning id into v_id;
+
+  perform test.act_as('anon');
+  perform test.expect_error(format($q$select public.iam_track(%L, 'impression')$q$, v_id), '42501');
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  perform public.iam_track(v_id, 'impression');
+  perform public.iam_track(v_id, 'click');
+  perform public.iam_track(v_id, 'dismiss');
+  perform public.iam_track(gen_random_uuid(), 'impression');
+  perform test.expect_error(format($q$select public.iam_track(%L, 'view')$q$, v_id), '23514');
+  perform test.expect_error(format($q$select public.iam_track(%L, null)$q$, v_id), '23502');
+  perform test.act_as('postgres');
+
+  assert (select array_agg(kind order by kind) from public.iam_events
+           where campaign_id = v_id and user_id = md5('alice')::uuid)
+         = array['click', 'dismiss', 'impression'],
+         'the three kinds, as alice';
+  assert (select count(*) from public.iam_events) = 3,
+         'nothing for anon, an unknown campaign or an unknown kind';
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -135,11 +200,11 @@ do $$
 begin
   insert into public.iam_campaigns (layout, title, body, image_url, buttons, trigger_events, priority,
                                     starts_at, ends_at, active, audience, user_ids, platforms, min_app_version,
-                                    max_app_version)
+                                    max_app_version, max_impressions, min_interval, stop_after_click)
   values ('card', 'New feature', 'Try it', 'https://example.com/a.png',
           '[{"text": "Open", "action": "url", "url": "myapp://feature"}, {"text": "Later", "action": "dismiss"}]',
           '{app_open,purchase_done}', 3, now() - interval '1 day', now() + interval '1 day', true,
-          'users', array[md5('alice')::uuid], '{android,ios}', '2.10.0', '3.0.0');
+          'users', array[md5('alice')::uuid], '{android,ios}', '2.10.0', '3.0.0', 3, '1 day', true);
   insert into public.iam_campaigns (layout, title) values ('banner', 'Defaults');
   -- As text, '2.10.0' < '2.9.0'.
   insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'Range', '2.9.0', '2.10.0');
@@ -147,10 +212,11 @@ begin
 
   assert (select buttons = '[]' and trigger_events = '{app_open}' and priority = 0 and not active
                  and audience = 'everyone' and user_ids is null and platforms is null and min_app_version is null
-                 and max_app_version is null
+                 and max_app_version is null and max_impressions is null and min_interval is null
+                 and not stop_after_click
             from public.iam_campaigns where title = 'Defaults'),
-         'defaults: no buttons, app_open, priority 0, off, everyone, any platform and version';
-  truncate public.iam_campaigns;
+         'defaults: no buttons, app_open, priority 0, off, everyone, any platform and version, no cap';
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -205,6 +271,10 @@ begin
   -- The minimum must be below the maximum, compared as numbers.
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'x', '2.0.0', '2.0.0')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_app_version, max_app_version) values ('modal', 'x', '2.10.0', '2.9.0')$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, max_impressions) values ('modal', 'x', 0)$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_interval) values ('modal', 'x', '0')$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, min_interval) values ('modal', 'x', '-1 hour')$q$, '23514');
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, stop_after_click) values ('modal', 'x', null)$q$, '23502');
 
   assert (select count(*) from public.iam_campaigns) = 0, 'nothing was stored';
 end
@@ -234,7 +304,7 @@ begin
   perform test.act_as('anon');
   assert test.titles() = array['Open-ended', 'Starts now'], 'switching a campaign off hides it';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -255,7 +325,7 @@ begin
   perform test.act_as('authenticated', md5('carol')::uuid);
   assert test.titles() = array['Everyone', 'Signed in', 'Listed'], 'carol is listed';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -275,7 +345,7 @@ begin
   assert test.titles(null) = array['Any'], 'nor does a null context';
   assert test.titles('[]') = array['Any'], 'nor one that is not an object';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -307,7 +377,7 @@ begin
   assert test.titles('{"app_version": "2.10.0"}') = array['From 2.9.0'], '2.10.0 > 2.9.0';
   assert test.titles('{"app_version": "2.8.10"}') = '{}', '2.8.10 < 2.9.0';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -334,7 +404,7 @@ begin
   assert test.titles('{}') = '{}', 'no version is not';
   assert test.titles('{"app_version": 2}') = '{}', 'nor a number';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -358,7 +428,7 @@ begin
   end loop;
   assert test.titles('{}') = '{}', 'no version is not';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -375,7 +445,7 @@ begin
   perform test.act_as('authenticated', md5('bob')::uuid);
   assert test.titles('{"platform": "android", "app_version": "2.0.0"}') = '{}', 'not for bob';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -392,7 +462,7 @@ begin
   assert test.titles() = array['Ten', 'Five, newer', 'Five', 'Minus one'],
          'by priority, then the newer start first';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -402,29 +472,97 @@ declare
   v_one jsonb;
 begin
   insert into public.iam_campaigns (layout, title, body, image_url, buttons, trigger_events, active,
-                                    ends_at, audience, platforms, min_app_version)
+                                    ends_at, audience, platforms, min_app_version, max_impressions, min_interval,
+                                    stop_after_click)
   values ('card', 'Sale', 'Half price', 'https://example.com/sale.png',
           '[{"text": "Shop", "action": "url", "url": "myapp://store"}]', '{purchase_done}', true,
-          now() + interval '1 day', 'signed_in', '{android}', '1.0.0');
+          now() + interval '1 day', 'signed_in', '{android}', '1.0.0', 3, '1 day 2 hours', true);
 
   perform test.act_as('authenticated', md5('alice')::uuid);
   v_one := public.iam_campaigns_for('{"platform": "android", "app_version": "1.0.0"}') -> 0;
   perform test.act_as('postgres');
 
   assert (select array_agg(k order by k) from jsonb_object_keys(v_one) k)
-         = array['body', 'buttons', 'ends_at', 'id', 'image_url', 'layout', 'title', 'trigger_events'],
-         'content, triggers and end only: no audience, schedule start, priority or active';
+         = array['body', 'buttons', 'ends_at', 'id', 'image_url', 'layout', 'max_impressions',
+                 'min_interval_seconds', 'stop_after_click', 'title', 'trigger_events'],
+         'content, triggers, end and caps only: no audience, schedule start, priority or active';
   assert v_one ->> 'id' = (select id::text from public.iam_campaigns), 'the id';
   assert v_one ->> 'layout' = 'card' and v_one ->> 'title' = 'Sale' and v_one ->> 'body' = 'Half price'
          and v_one ->> 'image_url' = 'https://example.com/sale.png', 'the content';
   assert v_one -> 'buttons' = '[{"text": "Shop", "action": "url", "url": "myapp://store"}]', 'the buttons';
   assert v_one -> 'trigger_events' = '["purchase_done"]', 'the trigger events';
   assert (v_one ->> 'ends_at')::timestamptz = (select ends_at from public.iam_campaigns), 'the end';
+  assert v_one -> 'max_impressions' = '3' and v_one -> 'min_interval_seconds' = '93600'
+         and v_one -> 'stop_after_click' = 'true', 'the caps, the interval in seconds';
 
   perform test.act_as('anon');
   assert public.iam_campaigns_for() = '[]', 'an empty array, not null, when nothing applies';
   perform test.act_as('postgres');
-  truncate public.iam_campaigns;
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== frequency caps count the caller''s own events'
+do $$
+declare
+  v_alice uuid := md5('alice')::uuid;
+  v_twice uuid;
+  v_hourly uuid;
+  v_click uuid;
+  v_free uuid;
+begin
+  insert into public.iam_campaigns (layout, title, active, priority, max_impressions) values
+    ('modal', 'Twice', true, 4, 2) returning id into v_twice;
+  insert into public.iam_campaigns (layout, title, active, priority, min_interval) values
+    ('modal', 'Hourly', true, 3, '1 hour') returning id into v_hourly;
+  insert into public.iam_campaigns (layout, title, active, priority, stop_after_click) values
+    ('modal', 'Until click', true, 2, true) returning id into v_click;
+  insert into public.iam_campaigns (layout, title, active, priority) values
+    ('modal', 'Uncapped', true, 1) returning id into v_free;
+
+  perform test.act_as('authenticated', v_alice);
+  assert test.titles() = array['Twice', 'Hourly', 'Until click', 'Uncapped'], 'nothing seen yet';
+  perform public.iam_track(v_twice, 'impression');
+  perform public.iam_track(v_twice, 'click');
+  perform public.iam_track(v_hourly, 'impression');
+  perform public.iam_track(v_click, 'impression');
+  perform public.iam_track(v_click, 'dismiss');
+  perform public.iam_track(v_free, 'impression');
+  perform public.iam_track(v_free, 'click');
+  assert test.titles() = array['Twice', 'Until click', 'Uncapped'],
+         'one impression of two (a click is not one); hourly just seen; a dismiss is not a click';
+  perform public.iam_track(v_twice, 'impression');
+  perform public.iam_track(v_click, 'click');
+  assert test.titles() = array['Uncapped'], 'two impressions of two; clicked';
+
+  perform test.act_as('postgres');
+  update public.iam_events set created_at = now() - interval '59 minutes' where campaign_id = v_hourly;
+  perform test.act_as('authenticated', v_alice);
+  assert test.titles() = array['Uncapped'], 'seen 59 minutes ago';
+  perform test.act_as('postgres');
+  update public.iam_events set created_at = now() - interval '1 hour' where campaign_id = v_hourly;
+  perform test.act_as('authenticated', v_alice);
+  assert test.titles() = array['Hourly', 'Uncapped'], 'seen an hour ago';
+
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  assert test.titles() = array['Twice', 'Hourly', 'Until click', 'Uncapped'], 'alice''s events do not cap bob';
+  perform test.act_as('anon');
+  assert test.titles() = array['Twice', 'Hourly', 'Until click', 'Uncapped'], 'nor anon';
+  perform test.act_as('postgres');
+
+  -- The last impression counts, not the first.
+  insert into public.iam_events (campaign_id, user_id, kind, created_at)
+    values (v_hourly, v_alice, 'impression', now() - interval '10 minutes');
+  perform test.act_as('authenticated', v_alice);
+  assert test.titles() = array['Uncapped'], 'seen again 10 minutes ago';
+  perform test.act_as('postgres');
+
+  delete from public.iam_campaigns where id = v_twice;
+  assert not exists (select 1 from public.iam_events where campaign_id = v_twice),
+         'deleting a campaign deletes its events';
+  delete from auth.users where id = v_alice;
+  assert not exists (select 1 from public.iam_events), 'deleting a user deletes theirs';
+  truncate public.iam_campaigns cascade;
 end
 $$;
 

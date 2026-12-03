@@ -90,7 +90,7 @@ Future<void> main() async {
   );
 
   final navigatorKey = GlobalKey<NavigatorState>();
-  InAppMessaging.initialize(
+  await InAppMessaging.initialize(
     Supabase.instance.client,
     appVersion: '1.4.0', // from package_info_plus or your build config
     navigatorKey: navigatorKey,

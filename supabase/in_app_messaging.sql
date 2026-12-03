@@ -14,6 +14,9 @@
 --   - Platform and app version come from the app, so they target, they do not
 --     protect: a client can claim any of them. Who the user is (signed_in,
 --     users) comes from the JWT and cannot be claimed.
+--   - The app records what it shows with iam_track, for signed-in users, and
+--     iam_campaigns_for leaves out the campaigns the caller has seen as often
+--     as their frequency cap allows.
 
 -- =============================================================================
 -- Campaigns
@@ -100,15 +103,66 @@ alter table public.iam_campaigns
   add constraint iam_campaigns_versions_ordered
     check (string_to_array(min_app_version, '.')::int[] < string_to_array(max_app_version, '.')::int[]);
 
+-- Frequency caps, per signed-in user (on the server) and per device (in the
+-- app). Null is no cap.
+alter table public.iam_campaigns
+  add column if not exists max_impressions integer check (max_impressions > 0),
+  -- The least time between two impressions.
+  add column if not exists min_interval interval check (min_interval > interval '0'),
+  -- Never again once a url button of it was tapped.
+  add column if not exists stop_after_click boolean not null default false;
+
 -- No policies on purpose: only iam_campaigns_for reads this table.
 alter table public.iam_campaigns enable row level security;
 revoke all on table public.iam_campaigns from public, anon, authenticated;
+
+-- =============================================================================
+-- Events
+-- =============================================================================
+
+-- What each signed-in user was shown and did, for the frequency caps.
+-- Signed-out users send nothing: their caps live on the device only.
+-- shortcut: no rate limit and no retention yet; both are #7.
+create table if not exists public.iam_events (
+  id          uuid primary key default gen_random_uuid(),
+  campaign_id uuid not null references public.iam_campaigns (id) on delete cascade,
+  -- Deleting a user deletes what they were shown.
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  kind        text not null check (kind in ('impression', 'click', 'dismiss')),
+  created_at  timestamptz not null default now()
+);
+create index if not exists iam_events_user_campaign on public.iam_events (user_id, campaign_id);
+
+-- No policies on purpose: only iam_track writes it and only
+-- iam_campaigns_for reads it.
+alter table public.iam_events enable row level security;
+revoke all on table public.iam_events from public, anon, authenticated;
+
+-- Records that the caller was shown a campaign ('impression'), tapped a url
+-- button of it ('click') or closed it otherwise ('dismiss'). An unknown
+-- campaign records nothing; an unknown kind raises.
+create or replace function public.iam_track(p_campaign_id uuid, p_kind text)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  insert into public.iam_events (campaign_id, user_id, kind)
+  select c.id, auth.uid(), p_kind
+    from public.iam_campaigns c
+   where c.id = p_campaign_id
+$$;
+
+-- =============================================================================
+-- What the caller may see
+-- =============================================================================
 
 -- The campaigns the caller may see right now, as a JSON array ordered by
 -- priority, highest first. p_context is what the app says about itself:
 -- {"platform": "android" | "ios" | "web" | "macos" | "windows" | "linux",
 --  "app_version": "2.10.0"}. A campaign that targets a platform or a minimum
 -- or maximum version is left out when the context does not say it matches.
+-- So is a campaign the signed-in caller has reached the frequency cap of.
 create or replace function public.iam_campaigns_for(p_context jsonb default '{}')
 returns jsonb
 language sql
@@ -125,13 +179,23 @@ as $$
            'buttons', c.buttons,
            'trigger_events', c.trigger_events,
            -- So a cached copy stops showing it offline.
-           'ends_at', c.ends_at
+           'ends_at', c.ends_at,
+           -- So the device caps it between fetches, and when signed out.
+           'max_impressions', c.max_impressions,
+           'min_interval_seconds', extract(epoch from c.min_interval)::float8,
+           'stop_after_click', c.stop_after_click
          ) order by c.priority desc, c.starts_at desc, c.id), '[]')
     from public.iam_campaigns c,
          -- shortcut: a pre-release or build suffix is ignored (2.10.0-beta counts
          -- as 2.10.0); compare pre-release tags if a campaign ever targets betas.
          -- Null when missing or malformed, which meets no minimum or maximum.
-         (select (regexp_match(p_context ->> 'app_version', '^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+]|$)'))::int[] as version) app
+         (select (regexp_match(p_context ->> 'app_version', '^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+]|$)'))::int[] as version) app,
+         -- What the caller was shown; nothing when signed out.
+         lateral (select count(*) filter (where e.kind = 'impression') as impressions,
+                         max(e.created_at) filter (where e.kind = 'impression') as last_impression,
+                         coalesce(bool_or(e.kind = 'click'), false) as clicked
+                    from public.iam_events e
+                   where e.user_id = auth.uid() and e.campaign_id = c.id) seen
    where c.active
      and c.starts_at <= now()
      and (c.ends_at is null or c.ends_at > now())
@@ -143,6 +207,9 @@ as $$
      and (c.platforms is null or p_context ->> 'platform' = any (c.platforms))
      and (c.min_app_version is null or app.version >= string_to_array(c.min_app_version, '.')::int[])
      and (c.max_app_version is null or app.version < string_to_array(c.max_app_version, '.')::int[])
+     and (c.max_impressions is null or seen.impressions < c.max_impressions)
+     and (c.min_interval is null or seen.last_impression is null or seen.last_impression <= now() - c.min_interval)
+     and not (c.stop_after_click and seen.clicked)
 $$;
 
 -- =============================================================================
@@ -154,3 +221,6 @@ $$;
 -- keeps its grants: the check constraint runs it as whoever writes a campaign.
 revoke all on function public.iam_campaigns_for(jsonb) from public, anon, authenticated;
 grant execute on function public.iam_campaigns_for(jsonb) to anon, authenticated;
+-- Signed-out users send no events.
+revoke all on function public.iam_track(uuid, text) from public, anon, authenticated;
+grant execute on function public.iam_track(uuid, text) to authenticated;

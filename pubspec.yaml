@@ -17,8 +17,14 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # The pure Dart client: supabase_flutter apps pass Supabase.instance.client,
+  # which is this package's SupabaseClient. 2.2.4 is the first with private
+  # Realtime channels.
+  supabase: ^2.2.4
 
 dev_dependencies:
+  fake_async: ^1.3.0
   flutter_lints: ">=5.0.0 <7.0.0"
   flutter_test:
     sdk: flutter
+  http: ^1.0.0

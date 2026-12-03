@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:supabase/supabase.dart';
 import 'package:supabase_in_app_messaging/supabase_in_app_messaging.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -46,13 +47,36 @@ void main() {
     );
   });
   // One client for every test: disposing one inside a widget test's fake
-  // async zone never completes.
-  final client = SupabaseClient(
-    'https://project.supabase.co',
-    'anon-key',
-    httpClient: httpClient,
-  );
+  // async zone never completes. Its Realtime channel does nothing; the live
+  // updates tests use liveClient.
+  final client = _QuietClient(httpClient);
   tearDownAll(client.dispose);
+
+  // What the clients liveClient made wrote to their Realtime sockets, and
+  // the last of those sockets.
+  final sent = <String>[];
+  _FakeSocket? socket;
+
+  // A client whose Realtime socket opens at once and replies "ok" to
+  // everything, like a server that lets the client join, except the first
+  // [failJoins] joins, which get no reply and time out.
+  SupabaseClient liveClient({
+    int failJoins = 0,
+    Future<String> Function()? accessToken,
+  }) {
+    final live = SupabaseClient(
+      'https://project.supabase.co',
+      'anon-key',
+      httpClient: httpClient,
+      accessToken: accessToken,
+      realtimeClientOptions: RealtimeClientOptions(
+        transport: (url, headers) =>
+            socket = _FakeSocket(sent, failJoins: failJoins),
+      ),
+    );
+    addTearDown(live.dispose);
+    return live;
+  }
 
   // Signs [id] in without the network: a token with no expiry is never
   // refreshed.
@@ -150,6 +174,8 @@ void main() {
   setUp(() async {
     requests.clear();
     tracked.clear();
+    sent.clear();
+    socket = null;
     respond = respondTrack = () => throw http.ClientException('offline');
     SharedPreferences.setMockInitialValues({});
     await client.auth.signOut();
@@ -318,13 +344,9 @@ void main() {
     });
 
     test('a client built with accessToken fetches without auth', () async {
-      final thirdParty = SupabaseClient(
-        'https://project.supabase.co',
-        'anon-key',
-        httpClient: httpClient,
+      final thirdParty = liveClient(
         accessToken: () async => 'third-party-token',
       );
-      addTearDown(thirdParty.dispose);
       respond = () => json([]);
 
       await (await init(on: thirdParty)).fetch();
@@ -466,8 +488,9 @@ void main() {
       expect(asked, ['a', 'b']);
     });
 
-    testWidgets('app_open fires again when the app is shown after being '
-        'hidden, not on a focus change', (tester) async {
+    testWidgets('app_open fires again, and the campaigns are fetched again '
+        'after 1 to 5 seconds, when the app is shown after being hidden, not '
+        'on a focus change', (tester) async {
       // The states the engine reports, one at a time, as in the app.
       void lifecycle(List<AppLifecycleState> states) =>
           states.forEach(tester.binding.handleAppLifecycleStateChanged);
@@ -478,7 +501,9 @@ void main() {
 
       lifecycle([AppLifecycleState.inactive, AppLifecycleState.resumed]);
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
       expect(message, findsNothing, reason: 'it was never hidden');
+      expect(requests, hasLength(1));
 
       lifecycle([
         AppLifecycleState.inactive,
@@ -490,6 +515,9 @@ void main() {
       ]);
       await tester.pumpAndSettle();
       expect(find.text('Message a'), findsOneWidget);
+      // A signal sent while the app was hidden may never have arrived.
+      await tester.pump(const Duration(seconds: 5));
+      expect(requests, hasLength(2));
     });
 
     testWidgets('passes onUrl and builder to showInAppMessage', (tester) async {
@@ -803,6 +831,8 @@ void main() {
         {'p_events': queued},
       ]);
       expect(await stored(keyOf('events', 'user-a')), isEmpty);
+      // Runs the fetch that showing the app again starts.
+      await tester.pump(const Duration(seconds: 5));
     });
 
     testWidgets('the queue survives a restart and goes after the first '
@@ -884,6 +914,93 @@ void main() {
     });
   });
 
+  group('live updates', () {
+    final joins = sent.where((m) => m.contains('phx_join'));
+    final leaves = sent.where((m) => m.contains('phx_leave'));
+    const wait = Duration(seconds: 5);
+
+    // Starts a client on [on] in fake time, after its first fetch and join,
+    // with requests cleared. Dispose it in fake time too.
+    InAppMessaging startLive(FakeAsync async, SupabaseClient on) {
+      respond = () => json([]);
+      late InAppMessaging messaging;
+      unawaited(
+        InAppMessaging.initialize(
+          on,
+          appVersion: '1.2.3',
+          navigatorKey: GlobalKey(),
+        ).then((m) => messaging = m),
+      );
+      async.flushMicrotasks();
+      requests.clear();
+      return messaging;
+    }
+
+    for (final thirdParty in [false, true]) {
+      test('joins the private channel and leaves it on dispose'
+          '${thirdParty ? ', with a client built with accessToken' : ''}', () {
+        final on = liveClient(
+          accessToken: thirdParty ? () async => 'third-party-token' : null,
+        );
+        fakeAsync((async) {
+          final messaging = startLive(async, on);
+          expect(joins, hasLength(1));
+          expect(joins.single, contains('"realtime:in_app_messaging"'));
+          expect(joins.single, contains('"private":true'));
+          async.elapse(wait * 2);
+          expect(requests, isEmpty, reason: 'the first join is not a rejoin');
+          expect(leaves, isEmpty);
+
+          messaging.dispose();
+          async.flushMicrotasks();
+          expect(leaves, hasLength(1));
+        });
+      });
+    }
+
+    test('a signal fetches after 1 to 5 seconds, signals during the wait '
+        'share that fetch, and a failed fetch is dropped', () {
+      final on = liveClient();
+      fakeAsync((async) {
+        final messaging = startLive(async, on);
+        socket!.signal();
+        async.elapse(const Duration(milliseconds: 999));
+        expect(requests, isEmpty, reason: 'it waits at least a second');
+        socket!.signal();
+        async.elapse(const Duration(seconds: 4, milliseconds: 1));
+        expect(requests, hasLength(1), reason: 'and at most five seconds');
+        async.elapse(wait);
+        expect(requests, hasLength(1), reason: 'one fetch for both signals');
+
+        respond = () => throw http.ClientException('offline');
+        socket!.signal();
+        async.elapse(wait);
+        expect(requests, hasLength(2));
+
+        messaging.dispose();
+        socket!.signal();
+        async.elapse(wait);
+        expect(requests, hasLength(2), reason: 'nothing after dispose');
+      });
+    });
+
+    test('a join after the channel was down fetches', () {
+      final on = liveClient(failJoins: 1);
+      fakeAsync((async) {
+        final messaging = startLive(async, on);
+        async.elapse(wait * 6);
+        expect(joins, hasLength(2), reason: 'the first join timed out');
+        expect(requests, hasLength(1), reason: 'a signal may have been lost');
+
+        socket!.failChannel();
+        async.elapse(wait * 6);
+        expect(joins, hasLength(3), reason: 'the channel joined again');
+        expect(requests, hasLength(2));
+        messaging.dispose();
+      });
+    });
+  });
+
   testWidgets('dispose stops watching sign-ins and the lifecycle, and drops '
       'a fetch in flight', (tester) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -934,4 +1051,116 @@ class _FailingStore extends InMemorySharedPreferencesStore {
   @override
   Future<bool> setValue(String valueType, String key, Object value) =>
       Future.error(PlatformException(code: 'QuotaExceededError'));
+}
+
+/// A client whose Realtime channel does nothing: a real one leaves timers
+/// pending, which fails a widget test, and dials the network.
+class _QuietClient extends SupabaseClient {
+  _QuietClient(http.Client httpClient)
+    : super('https://project.supabase.co', 'anon-key', httpClient: httpClient);
+
+  @override
+  RealtimeChannel channel(
+    String name, {
+    RealtimeChannelConfig opts = const RealtimeChannelConfig(),
+  }) => _QuietChannel();
+
+  @override
+  Future<String> removeChannel(RealtimeChannel channel) async => 'ok';
+}
+
+class _QuietChannel implements RealtimeChannel {
+  // onBroadcast and subscribe return the channel.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => this;
+}
+
+/// A WebSocket that is open from the start, keeps what is written to it in
+/// [sent] and replies "ok" to every message but the first [failJoins] joins.
+class _FakeSocket implements WebSocketChannel {
+  _FakeSocket(this.sent, {this.failJoins = 0});
+
+  final List<String> sent;
+  final int failJoins;
+  var _joins = 0;
+  final _incoming = StreamController<Object?>();
+  List<Object?>? _lastJoin;
+
+  /// Sends the "changed" signal, as the database trigger does.
+  void signal() => _incoming.add(
+    jsonEncode([
+      null,
+      null,
+      'realtime:in_app_messaging',
+      'broadcast',
+      {'type': 'broadcast', 'event': 'changed', 'payload': {}},
+    ]),
+  );
+
+  /// Fails the last channel joined, as the server does when it drops it.
+  void failChannel() {
+    final [joinRef, _, topic, _, _] = _lastJoin!;
+    _incoming.add(jsonEncode([joinRef, null, topic, 'phx_error', {}]));
+  }
+
+  void _written(String message) {
+    sent.add(message);
+    // Realtime protocol 2.0.0: [join_ref, ref, topic, event, payload].
+    final frame = jsonDecode(message) as List;
+    final [joinRef, ref, topic, event, _] = frame;
+    if (event == 'phx_join') _lastJoin = frame;
+    if (event == 'phx_join' && ++_joins <= failJoins) return;
+    _incoming.add(
+      jsonEncode([
+        joinRef,
+        ref,
+        topic,
+        'phx_reply',
+        {'status': 'ok', 'response': <String, Object?>{}},
+      ]),
+    );
+  }
+
+  @override
+  String? get protocol => null;
+
+  @override
+  int? get closeCode => null;
+
+  @override
+  String? get closeReason => null;
+
+  @override
+  Future<void> get ready => Future.value();
+
+  @override
+  Stream<Object?> get stream => _incoming.stream;
+
+  @override
+  late final WebSocketSink sink = _FakeSink(_written);
+
+  // The rest of StreamChannel, which the client does not use.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeSink implements WebSocketSink {
+  _FakeSink(this.written);
+
+  final void Function(String) written;
+
+  @override
+  void add(Object? data) => written(data as String);
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+
+  @override
+  Future<void> addStream(Stream<Object?> stream) => stream.drain<void>();
+
+  @override
+  Future<void> close([int? closeCode, String? closeReason]) async {}
+
+  @override
+  Future<void> get done => Completer<void>().future;
 }

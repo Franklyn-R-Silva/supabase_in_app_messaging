@@ -21,6 +21,12 @@ What clients can and cannot do, with the anon or authenticated key:
   the caller's rights (`security_invoker`) and `anon` and `authenticated`
   have no grant on it. **Nor can they call `iam_prune_events`**, which only
   `service_role` and `postgres` may.
+- **They can receive the "changed" signal and cannot send it.** For
+  [live updates](client-api.md#live-updates), a Realtime policy on
+  `realtime.messages` lets `anon` and `authenticated` listen on the private
+  `in_app_messaging` topic, and there is no policy to send on it, so no one
+  can fake the signal and make every app fetch at once. It is empty: no
+  campaign travels over the socket.
 
 Nothing else.
 
@@ -30,7 +36,9 @@ as a security definer function that `anon` can execute. That is expected: it
 is the only way in, its only input is the context, and it returns only the
 fields a message needs. It runs with an empty `search_path`, so objects a
 caller creates cannot stand in for the ones it reads. `iam_track` works the
-same way to write `iam_events`, for `authenticated` only.
+same way to write `iam_events`, for `authenticated` only. The trigger function
+that sends the signal, `iam_notify_changed`, is `security definer` too, so a
+change by any writer sends it, and nobody may call it.
 
 **Who the user is comes from the JWT.** The `signed_in` and `users` audiences
 read `auth.uid()`, which a client cannot fake. A campaign meant for a list of

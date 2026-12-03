@@ -936,4 +936,147 @@ begin
 end
 $$;
 
+-- =============================================================================
+-- Live updates
+-- =============================================================================
+
+\echo '== without realtime, as on plain Postgres, nothing about live updates is installed'
+do $$
+begin
+  assert to_regclass('realtime.messages') is null, 'the test starts without realtime';
+  assert to_regprocedure('public.iam_notify_changed()') is null, 'no trigger function without realtime';
+  assert not exists (select from pg_trigger where tgname = 'iam_campaigns_changed'), 'no trigger without realtime';
+end
+$$;
+
+-- Rolled back at the end, realtime and all.
+begin;
+
+-- Supabase's realtime schema, cut down to what the script touches. Like
+-- there, anon and authenticated hold every privilege on messages and RLS is
+-- on, so only the policies decide; service_role holds none, so a write by it
+-- only sends the signal because the trigger function is security definer.
+create schema realtime;
+grant usage on schema realtime to anon, authenticated, service_role;
+create table realtime.messages (
+  id        bigint generated always as identity primary key,
+  topic     text not null,
+  extension text not null,
+  payload   jsonb,
+  event     text,
+  private   boolean not null default false
+);
+alter table realtime.messages enable row level security;
+grant all on realtime.messages to anon, authenticated;
+
+\echo '== realtime.messages without realtime.send and realtime.topic, as in an older Realtime, installs nothing about live updates'
+\ir ../in_app_messaging.sql
+do $$
+declare
+  v_id uuid;
+begin
+  assert to_regprocedure('public.iam_notify_changed()') is null, 'no trigger function';
+  assert not exists (select from pg_trigger where tgname = 'iam_campaigns_changed'), 'no trigger';
+  insert into public.iam_campaigns (layout, title) values ('modal', 'Still editable') returning id into v_id;
+  delete from public.iam_campaigns where id = v_id;
+end
+$$;
+
+-- The topic the channel joined, which Realtime sets on the connection.
+create function realtime.topic() returns text language sql stable as $$
+  select nullif(current_setting('realtime.topic', true), '')
+$$;
+create function realtime.send(payload jsonb, event text, topic text, private boolean default true)
+  returns void language sql as $$
+  insert into realtime.messages (topic, extension, payload, event, private)
+  values (topic, 'broadcast', payload, event, private)
+$$;
+
+\echo '== install the script where realtime exists, then install it again'
+\ir ../in_app_messaging.sql
+\ir ../in_app_messaging.sql
+
+-- How many messages the statement sends.
+create function test.messages_sent_by(p_sql text) returns bigint language plpgsql as $$
+begin
+  truncate realtime.messages;
+  execute p_sql;
+  return (select count(*) from realtime.messages);
+end
+$$;
+
+\echo '== a statement that changes iam_campaigns sends one empty private broadcast'
+do $$
+declare
+  v_id uuid;
+begin
+  assert (select count(*) from pg_trigger where tgname = 'iam_campaigns_changed') = 1,
+         'one trigger, however often the script runs';
+  assert (select count(*) from pg_policies where schemaname = 'realtime' and tablename = 'messages') = 1,
+         'one policy on realtime.messages, however often the script runs';
+  assert (select prosecdef and 'search_path=""' = any (proconfig) from pg_proc
+           where oid = 'public.iam_notify_changed()'::regprocedure),
+         'the trigger function is security definer with an empty search_path';
+  assert not has_function_privilege('anon', 'public.iam_notify_changed()', 'execute')
+         and not has_function_privilege('authenticated', 'public.iam_notify_changed()', 'execute')
+         and not has_function_privilege('service_role', 'public.iam_notify_changed()', 'execute'),
+         'nobody may call the trigger function';
+
+  -- Two rows, one message.
+  assert test.messages_sent_by($q$insert into public.iam_campaigns (layout, title) values ('modal', 'A'), ('modal', 'B')$q$) = 1,
+         'insert';
+  assert (select jsonb_agg(to_jsonb(m) - 'id') from realtime.messages m)
+       = '[{"topic": "in_app_messaging", "extension": "broadcast", "payload": {}, "event": "changed", "private": true}]',
+         'an empty private broadcast on in_app_messaging';
+  assert test.messages_sent_by($q$update public.iam_campaigns set active = true$q$) = 1, 'update';
+
+  -- What apps do sends nothing.
+  select id into v_id from public.iam_campaigns where title = 'A';
+  truncate realtime.messages;
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform test.track(v_id, 'impression');
+  perform public.iam_campaigns_for();
+  perform test.act_as('postgres');
+  assert (select count(*) from realtime.messages) = 0, 'an event or a fetch sends nothing';
+
+  -- The cascade into iam_events sends nothing more.
+  assert test.messages_sent_by($q$delete from public.iam_campaigns where title = 'A'$q$) = 1, 'delete';
+
+  truncate realtime.messages;
+  perform test.act_as('service_role');
+  update public.iam_campaigns set priority = 1;
+  perform test.act_as('postgres');
+  assert (select count(*) from realtime.messages) = 1, 'a write by service_role sends too';
+
+  assert test.messages_sent_by($q$truncate public.iam_campaigns cascade$q$) = 1, 'truncate';
+end
+$$;
+
+\echo '== anon and authenticated receive on in_app_messaging only, and cannot send'
+do $$
+declare
+  v_role text;
+begin
+  truncate realtime.messages;
+  insert into public.iam_campaigns (layout, title) values ('modal', 'Signal');
+  -- Not a broadcast, so the policy does not cover it.
+  insert into realtime.messages (topic, extension, payload, event, private)
+    values ('in_app_messaging', 'presence', '{}', 'sync', true);
+  foreach v_role in array array['anon', 'authenticated'] loop
+    perform test.act_as(v_role);
+    perform set_config('realtime.topic', 'in_app_messaging', true);
+    assert (select count(*) from realtime.messages) = 1, format('%s receives the broadcast on in_app_messaging', v_role);
+    perform set_config('realtime.topic', 'other', true);
+    assert (select count(*) from realtime.messages) = 0, format('%s receives nothing on another topic', v_role);
+    perform set_config('realtime.topic', '', true);
+    assert (select count(*) from realtime.messages) = 0, format('%s receives nothing without a topic', v_role);
+    perform test.expect_error($q$insert into realtime.messages (topic, extension, payload, event, private)
+                                 values ('in_app_messaging', 'broadcast', '{}', 'changed', true)$q$, '42501');
+    perform test.act_as('postgres');
+  end loop;
+end
+$$;
+
+rollback;
+
 \echo 'All SQL tests passed.'

@@ -41,7 +41,7 @@ returns and pass it where you need it.
 | `fetch()` | `Future<void>` | Fetches the campaigns again. See [Fetching](#fetching). |
 | `trigger(event)` | `void` | Shows the campaign for `event`, if there is one. See [Triggers](#triggers). |
 | `messagesSuppressed` | `bool` | While true, nothing is shown. See [Suppressing messages](#suppressing-messages). |
-| `dispose()` | `void` | Stops watching sign-ins and the app lifecycle, and drops the campaigns. |
+| `dispose()` | `void` | Stops watching sign-ins and the app lifecycle, leaves the Realtime channel, and drops the campaigns. |
 
 ## Fetching
 
@@ -67,7 +67,9 @@ You rarely call it yourself. The client fetches:
 - after each sign-in, sign-out or switch to another user. The previous
   user's campaigns are first swapped for the ones cached for the new user
   (none, the first time), so they are never shown to the next one, even
-  when the new fetch fails.
+  when the new fetch fails;
+- a few seconds after a campaign changes in the database, and after the app
+  is shown again. See [Live updates](#live-updates).
 
 Call `fetch()` to refresh, or to find out why a fetch failed. Calls that
 overlap share one request, so a call right after `initialize` costs
@@ -83,7 +85,28 @@ fetched or cached before:
 - a `FormatException` when the response is not a JSON array.
 
 The fetches the client starts on its own drop their errors: the next change
-of user or `fetch()` tries again.
+of user, change signal or `fetch()` tries again.
+
+### Live updates
+
+Pausing a broken campaign in Studio reaches running apps within seconds, with
+nothing to set up in the app. Where Realtime is enabled, every statement that
+changes `iam_campaigns` sends an empty "changed" broadcast on the private
+Realtime topic `in_app_messaging`. The client joins that channel in
+`initialize`, and on the signal it waits a random 1 to 5 seconds, so that
+every app does not fetch at the same moment, then fetches. Signals during the
+wait share that one fetch, and a fetch already in flight is shared too.
+
+The signal says that something changed, never what: no campaign travels over
+the socket, and apps cannot send it ([Security model](security.md)). A signal
+sent while the app was hidden, or while the connection was down, never
+arrives, so the client fetches the same way when the app is shown again after
+being hidden and when the channel joins again after a drop.
+
+The database side is the Live updates section of
+`supabase/in_app_messaging.sql`, installed only where the `realtime` schema
+exists. Run the file again after enabling Realtime. Use one `InAppMessaging`
+per `SupabaseClient`: the channel has a fixed name. `dispose()` leaves it.
 
 ## Triggers
 

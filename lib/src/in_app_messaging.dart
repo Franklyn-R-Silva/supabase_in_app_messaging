@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -42,6 +43,8 @@ class InAppMessaging {
       onShow: () {
         trigger('app_open');
         unawaited(_flush());
+        // A signal sent while the app was hidden may never have arrived.
+        _changed();
       },
     );
     // A client built with `accessToken` has no auth to watch.
@@ -52,6 +55,23 @@ class InAppMessaging {
         onError: (Object _) {},
       );
     }
+    var reported = false;
+    _channel = _client
+        .channel(
+          'in_app_messaging',
+          opts: const RealtimeChannelConfig(private: true),
+        )
+        .onBroadcast(event: 'changed', callback: (_) => _changed())
+        .subscribe((status, _) {
+          final before = reported;
+          reported = true;
+          // A join after any other status (a join that failed, or a
+          // connection that dropped) means the channel was down, and a signal
+          // sent meanwhile never arrived. The first join that works is not.
+          if (before && status == RealtimeSubscribeStatus.subscribed) {
+            _changed();
+          }
+        });
   }
 
   static const _fetchTimeout = Duration(seconds: 30);
@@ -73,6 +93,9 @@ class InAppMessaging {
   final _queues = <String, List<Object?>>{};
   late final AppLifecycleListener _lifecycle;
   StreamSubscription<AuthState>? _auth;
+  late final RealtimeChannel _channel;
+  final _random = Random();
+  Timer? _debounce;
   // Whose campaigns these are, as the auth listener last saw it.
   String? _user;
   late List<InAppMessage> _messages;
@@ -105,8 +128,18 @@ class InAppMessaging {
   ///
   /// Each sign-in, sign-out or switch to another user swaps the campaigns
   /// for the ones cached for that user, if any, and fetches again: one
-  /// user's campaigns are never shown to another. Call [dispose] when done
-  /// with it.
+  /// user's campaigns are never shown to another.
+  ///
+  /// Campaigns paused, edited or added in the database reach the running app
+  /// within seconds: the client joins the private Realtime channel
+  /// `in_app_messaging`, which carries only an empty "changed" signal, and
+  /// fetches again after a random 1 to 5 seconds, so that every app does not
+  /// fetch at the same moment. It does the same when the app is shown again
+  /// after being hidden, and when the channel joins again after a drop, since
+  /// a signal may have been missed then. Use one instance per client: the
+  /// channel has a fixed name.
+  ///
+  /// Call [dispose] when done with it.
   static Future<InAppMessaging> initialize(
     SupabaseClient client, {
     required String appVersion,
@@ -152,8 +185,9 @@ class InAppMessaging {
   /// show are skipped. Then it warms their images and sends the events
   /// waiting to be sent.
   ///
-  /// [initialize] and every change of user already fetch, so call this only
-  /// to refresh, or to learn why a fetch failed. A call made while another
+  /// [initialize], every change of user and every change to the campaigns
+  /// already fetch, and drop their errors, so call this only to refresh, or
+  /// to learn why a fetch failed. A call made while another
   /// is in flight shares its request.
   ///
   /// Throws when the fetch fails, and keeps the campaigns fetched (or
@@ -250,6 +284,20 @@ class InAppMessaging {
       if (_messages.isNotEmpty) _open();
     }),
   );
+
+  // On a "changed" signal, a join after the channel was down, or the app
+  // shown again: every app gets the signal at once, so each waits a random 1
+  // to 5 seconds before fetching. Signals during the wait share that fetch.
+  void _changed() {
+    if (_disposed) return;
+    _debounce ??= Timer(
+      Duration(milliseconds: 1000 + _random.nextInt(4000)),
+      () {
+        _debounce = null;
+        _fetchInBackground();
+      },
+    );
+  }
 
   void _authChanged() {
     final user = _userOf(_client);
@@ -427,13 +475,16 @@ class InAppMessaging {
     }
   }
 
-  /// Stops watching sign-ins and the app lifecycle and drops the campaigns.
-  /// A message already on screen stays until it is closed.
+  /// Stops watching sign-ins and the app lifecycle, leaves the Realtime
+  /// channel and drops the campaigns. A message already on screen stays
+  /// until it is closed.
   void dispose() {
     _disposed = true;
     _messages = const [];
+    _debounce?.cancel();
     _lifecycle.dispose();
     unawaited(_auth?.cancel());
+    unawaited(_client.removeChannel(_channel));
   }
 }
 

@@ -17,6 +17,8 @@
 --   - The app records what it shows with iam_track, for signed-in users, and
 --     iam_campaigns_for leaves out the campaigns the caller has seen as often
 --     as their frequency cap allows.
+--   - iam_campaign_stats sums those events per campaign and day, for you in
+--     Studio; apps cannot read it. iam_prune_events deletes old ones.
 
 -- =============================================================================
 -- Campaigns
@@ -120,38 +122,110 @@ revoke all on table public.iam_campaigns from public, anon, authenticated;
 -- Events
 -- =============================================================================
 
--- What each signed-in user was shown and did, for the frequency caps.
--- Signed-out users send nothing: their caps live on the device only.
--- shortcut: no rate limit and no retention yet; both are #7.
+-- What each signed-in user was shown and did, for the frequency caps and the
+-- metrics. Signed-out users send nothing: their caps live on the device only.
 create table if not exists public.iam_events (
   id          uuid primary key default gen_random_uuid(),
   campaign_id uuid not null references public.iam_campaigns (id) on delete cascade,
   -- Deleting a user deletes what they were shown.
   user_id     uuid not null references auth.users (id) on delete cascade,
   kind        text not null check (kind in ('impression', 'click', 'dismiss')),
+  -- When it happened, as the app says (see iam_track).
   created_at  timestamptz not null default now()
 );
 create index if not exists iam_events_user_campaign on public.iam_events (user_id, campaign_id);
 
--- No policies on purpose: only iam_track writes it and only
--- iam_campaigns_for reads it.
+-- When the server got it, for the rate limit: a client could dodge a limit on
+-- created_at by backdating. Older rows get the time this column was added.
+alter table public.iam_events
+  add column if not exists received_at timestamptz not null default now();
+create index if not exists iam_events_user_received on public.iam_events (user_id, received_at);
+-- For iam_campaign_stats, and for deleting a campaign.
+create index if not exists iam_events_campaign_created on public.iam_events (campaign_id, created_at);
+
+-- No policies on purpose: only iam_track writes it, and only
+-- iam_campaigns_for and iam_campaign_stats read it.
 alter table public.iam_events enable row level security;
 revoke all on table public.iam_events from public, anon, authenticated;
 
--- Records that the caller was shown a campaign ('impression'), tapped a url
--- button of it ('click') or closed it otherwise ('dismiss'). An unknown
--- campaign records nothing; an unknown kind raises.
-create or replace function public.iam_track(p_campaign_id uuid, p_kind text)
+-- The one-event version that the batch below replaced.
+drop function if exists public.iam_track(uuid, text);
+
+-- Records a batch of the caller's events, oldest first:
+--   [{"campaign_id": "<uuid>", "kind": "impression", "at": 1764756000000}, ...]
+-- kind is 'impression' (shown), 'click' (a url button tapped) or 'dismiss'
+-- (closed any other way); at is when, in milliseconds since the Unix epoch.
+-- The app keeps events while offline, so at comes from its clock: it is
+-- clamped to the last 7 days, never the future, and moves only the caller's
+-- own caps and metrics.
+-- An element that is malformed or names an unknown campaign is skipped; the
+-- rest are recorded. At most 300 events per user are kept in any rolling
+-- hour; the rest are dropped silently.
+create or replace function public.iam_track(p_events jsonb)
 returns void
 language sql
 security definer
 set search_path = ''
 as $$
-  insert into public.iam_events (campaign_id, user_id, kind)
-  select c.id, auth.uid(), p_kind
-    from public.iam_campaigns c
-   where c.id = p_campaign_id
+  -- One call per user at a time, so parallel calls cannot pass the limit together.
+  select pg_advisory_xact_lock(hashtextextended('iam_track ' || auth.uid(), 0));
+
+  insert into public.iam_events (campaign_id, user_id, kind, created_at)
+  select c.id, auth.uid(), e.kind,
+         now() - make_interval(secs => least(greatest(extract(epoch from now()) - e.at_ms / 1000, 0),
+                                             extract(epoch from interval '7 days'))::float8)
+    from (select t.n,
+                 t.e ->> 'kind' as kind,
+                 -- case, not and: the casts raise on what the checks keep out.
+                 case when t.e ->> 'campaign_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                      then (t.e ->> 'campaign_id')::uuid end as campaign_id,
+                 case when jsonb_typeof(t.e -> 'at') = 'number' then (t.e -> 'at')::numeric end as at_ms
+            from jsonb_array_elements(case when jsonb_typeof(p_events) = 'array' then p_events else '[]' end)
+                 with ordinality as t(e, n)) e
+    join public.iam_campaigns c on c.id = e.campaign_id
+   where e.kind in ('impression', 'click', 'dismiss')
+     and e.at_ms is not null
+   order by e.n
+   limit greatest(300 - (select count(*) from public.iam_events
+                          where user_id = auth.uid() and received_at > now() - interval '1 hour'), 0)
 $$;
+
+-- Deletes the events that happened more than p_older_than ago and returns how
+-- many, for a scheduled job. Pruned impressions stop counting toward
+-- max_impressions. For service_role and postgres only.
+create or replace function public.iam_prune_events(p_older_than interval default '180 days')
+returns bigint
+language sql
+set search_path = ''
+as $$
+  with pruned as (
+    delete from public.iam_events where created_at < now() - p_older_than returning 1
+  )
+  select count(*) from pruned
+$$;
+
+-- =============================================================================
+-- Metrics
+-- =============================================================================
+
+-- Per campaign and UTC day. security_invoker and no grants to anon or
+-- authenticated: apps can never read it; Studio and service_role can.
+-- unique_users counts the users who were shown it that day.
+create or replace view public.iam_campaign_stats
+with (security_invoker = true)
+as
+select campaign_id,
+       (created_at at time zone 'UTC')::date as day,
+       count(*) filter (where kind = 'impression') as impressions,
+       count(*) filter (where kind = 'click') as clicks,
+       -- Clicks per impression; null on a day without impressions.
+       round(count(*) filter (where kind = 'click')::numeric
+             / nullif(count(*) filter (where kind = 'impression'), 0), 4) as click_through_rate,
+       count(*) filter (where kind = 'dismiss') as dismissals,
+       count(distinct user_id) filter (where kind = 'impression') as unique_users
+  from public.iam_events
+ group by campaign_id, day;
+revoke all on table public.iam_campaign_stats from public, anon, authenticated;
 
 -- =============================================================================
 -- What the caller may see
@@ -222,5 +296,8 @@ $$;
 revoke all on function public.iam_campaigns_for(jsonb) from public, anon, authenticated;
 grant execute on function public.iam_campaigns_for(jsonb) to anon, authenticated;
 -- Signed-out users send no events.
-revoke all on function public.iam_track(uuid, text) from public, anon, authenticated;
-grant execute on function public.iam_track(uuid, text) to authenticated;
+revoke all on function public.iam_track(jsonb) from public, anon, authenticated;
+grant execute on function public.iam_track(jsonb) to authenticated;
+-- For a scheduled job, not for apps.
+revoke all on function public.iam_prune_events(interval) from public, anon, authenticated;
+grant execute on function public.iam_prune_events(interval) to service_role;

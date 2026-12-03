@@ -19,6 +19,8 @@
 --     as their frequency cap allows.
 --   - iam_campaign_stats sums those events per campaign and day, for you in
 --     Studio; apps cannot read it. iam_prune_events deletes old ones.
+--   - Where Realtime is installed, each change to iam_campaigns sends an
+--     empty signal, and running apps fetch again (see Live updates).
 
 -- =============================================================================
 -- Campaigns
@@ -354,6 +356,53 @@ as $$
      and (c.min_interval is null or seen.last_impression is null or seen.last_impression <= now() - c.min_interval)
      and not (c.stop_after_click and seen.clicked)
 $$;
+
+-- =============================================================================
+-- Live updates
+-- =============================================================================
+
+-- Where the realtime schema exists (Supabase projects have it), every
+-- statement that changes iam_campaigns sends an empty private broadcast, event
+-- 'changed' on topic 'in_app_messaging'. Running apps fetch again; no campaign
+-- travels over the socket. Clients can receive on that topic and cannot send
+-- on it, so no one can fake the signal and make every app fetch at once.
+-- Plain Postgres has no realtime schema: run this file again after enabling it.
+do $install$
+begin
+  if to_regclass('realtime.messages') is null then
+    return;
+  end if;
+
+  -- security definer, so the signal does not depend on what the writer may do
+  -- in the realtime schema. Statement level: a bulk edit sends one message.
+  create or replace function public.iam_notify_changed()
+  returns trigger
+  language plpgsql
+  security definer
+  set search_path = ''
+  as $fn$
+  begin
+    perform realtime.send('{}'::jsonb, 'changed', 'in_app_messaging', true);
+    return null;
+  end;
+  $fn$;
+  revoke all on function public.iam_notify_changed() from public, anon, authenticated, service_role;
+
+  -- Never on iam_events: apps write it, and each write would make every app
+  -- fetch again.
+  drop trigger if exists iam_campaigns_changed on public.iam_campaigns;
+  create trigger iam_campaigns_changed
+    after insert or update or delete or truncate on public.iam_campaigns
+    for each statement execute function public.iam_notify_changed();
+
+  -- Realtime Authorization: a private channel joins only if a policy lets
+  -- the role select on its topic. No insert policy, so clients cannot send.
+  drop policy if exists "in_app_messaging: clients receive changes" on realtime.messages;
+  create policy "in_app_messaging: clients receive changes"
+    on realtime.messages for select to anon, authenticated
+    using ((select realtime.topic()) = 'in_app_messaging' and realtime.messages.extension = 'broadcast');
+end
+$install$;
 
 -- =============================================================================
 -- Who may call what

@@ -82,16 +82,23 @@ create table if not exists public.iam_campaigns (
                                 and platforms <@ array['android', 'ios', 'web', 'macos', 'windows', 'linux']),
   -- Null is every version. major.minor.patch, compared as numbers.
   min_app_version text check (min_app_version ~ '^\d{1,9}\.\d{1,9}\.\d{1,9}$'),
-  -- Null is every version. Exclusive: shown below it, as an update prompt.
-  max_app_version text check (max_app_version ~ '^\d{1,9}\.\d{1,9}\.\d{1,9}$'),
 
   constraint iam_campaigns_user_ids_iff_users
-    check ((audience = 'users') = (coalesce(cardinality(user_ids), 0) > 0)),
-  -- Postgres runs check constraints in name order, so this one, after the
-  -- *_app_version_check ones, never casts a malformed version.
-  constraint iam_campaigns_versions_ordered
-    check (string_to_array(min_app_version, '.')::int[] < string_to_array(max_app_version, '.')::int[])
+    check ((audience = 'users') = (coalesce(cardinality(user_ids), 0) > 0))
 );
+
+-- Columns added after the first version go here, not in create table, so that
+-- running this file again upgrades a table an earlier version made.
+
+-- Null is every version. Exclusive: shown below it, as an update prompt.
+alter table public.iam_campaigns
+  add column if not exists max_app_version text check (max_app_version ~ '^\d{1,9}\.\d{1,9}\.\d{1,9}$');
+-- Postgres runs check constraints in name order, so this one, after the
+-- *_app_version_check ones, never casts a malformed version.
+alter table public.iam_campaigns
+  drop constraint if exists iam_campaigns_versions_ordered,
+  add constraint iam_campaigns_versions_ordered
+    check (string_to_array(min_app_version, '.')::int[] < string_to_array(max_app_version, '.')::int[]);
 
 -- No policies on purpose: only iam_campaigns_for reads this table.
 alter table public.iam_campaigns enable row level security;

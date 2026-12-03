@@ -63,6 +63,19 @@ $$;
 \ir ../in_app_messaging.sql
 \ir ../in_app_messaging.sql
 
+\echo '== upgrade a table made before max_app_version'
+-- Drops its checks too: what a database that ran the first version has.
+alter table public.iam_campaigns drop column max_app_version;
+\ir ../in_app_messaging.sql
+do $$
+begin
+  assert (select count(*) from pg_constraint
+           where conrelid = 'public.iam_campaigns'::regclass
+             and conname in ('iam_campaigns_max_app_version_check', 'iam_campaigns_versions_ordered')) = 2,
+         'running the script again adds max_app_version and its checks';
+end
+$$;
+
 -- The titles iam_campaigns_for gives the current role, in its order.
 create function test.titles(p_context jsonb default '{}') returns text[] language sql as $$
   select coalesce(array_agg(e ->> 'title' order by n), '{}')

@@ -142,11 +142,15 @@ void main() {
   });
 
   group('fetch', () {
-    test('calls iam_campaigns_for with the platform and app version', () async {
+    test('calls iam_campaigns_for with the platform, app version and '
+        'locale', () async {
+      final dispatcher = TestWidgetsFlutterBinding.instance.platformDispatcher;
+      addTearDown(dispatcher.clearLocaleTestValue);
       respond = () => json([]);
       final messaging = await init();
       await messaging.fetch();
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      dispatcher.localeTestValue = const Locale('pt', 'BR');
       await messaging.fetch();
       debugDefaultTargetPlatformOverride = null;
 
@@ -157,12 +161,17 @@ void main() {
         'https://project.supabase.co/rest/v1/rpc/iam_campaigns_for',
       );
       expect(jsonDecode(requests.first.body), {
-        'p_context': {'platform': 'android', 'app_version': '1.2.3'},
+        'p_context': {
+          'platform': 'android',
+          'app_version': '1.2.3',
+          'locale': 'en-US',
+        },
       });
-      expect(
-        (jsonDecode(requests.last.body) as Map)['p_context']['platform'],
-        'ios',
-      );
+      expect((jsonDecode(requests.last.body) as Map)['p_context'], {
+        'platform': 'ios',
+        'app_version': '1.2.3',
+        'locale': 'pt-BR',
+      });
     });
 
     testWidgets('reads each campaign with InAppMessage.tryParse and skips '

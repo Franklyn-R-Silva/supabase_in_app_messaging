@@ -54,6 +54,48 @@ as $$
   end
 $$;
 
+-- The text per locale, keyed by BCP 47 tag (pt, pt-BR, zh-Hant-TW), one entry
+-- per tag whatever its case:
+--   {"pt-BR": {"title": "Promoção", "body": "...", "buttons": ["Comprar", "Agora não"]}}
+-- Each entry may set a title (not blank), a body, and the text of every
+-- button, in order; actions and urls are the campaign's. Nothing else: an
+-- unknown key or a missing button text is a typo that would show the default.
+create or replace function public.iam_translations_valid(p_translations jsonb, p_buttons jsonb)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  -- case, not and/or, as in iam_buttons_valid.
+  select case
+    when jsonb_typeof(p_translations) is distinct from 'object' then false
+    -- pt-BR and pt-br would both match the same caller.
+    when (select count(distinct lower(k)) <> count(*) from jsonb_object_keys(p_translations) k) then false
+    else not exists (
+      select 1
+        from jsonb_each(p_translations) t
+       where t.key !~ '^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$'
+          or case
+               when jsonb_typeof(t.value) <> 'object' then true
+               -- A missing title or body is null here, which is valid.
+               else t.value - array['title', 'body', 'buttons'] <> '{}'
+                 or jsonb_typeof(t.value -> 'title') <> 'string'
+                 or btrim(t.value ->> 'title') = ''
+                 or jsonb_typeof(t.value -> 'body') <> 'string'
+                 or case
+                      when not t.value ? 'buttons' then false
+                      when jsonb_typeof(t.value -> 'buttons') <> 'array'
+                           or jsonb_typeof(p_buttons) is distinct from 'array' then true
+                      else jsonb_array_length(t.value -> 'buttons') <> jsonb_array_length(p_buttons)
+                        or exists (select 1
+                                     from jsonb_array_elements(t.value -> 'buttons') b
+                                    where jsonb_typeof(b) <> 'string' or btrim(b #>> '{}') = '')
+                    end
+             end
+    )
+  end
+$$;
+
 create table if not exists public.iam_campaigns (
   id              uuid primary key default gen_random_uuid(),
   layout          text not null check (layout in ('banner', 'modal', 'card')),
@@ -112,6 +154,16 @@ alter table public.iam_campaigns
   -- Never again once a url button of it was tapped.
   add column if not exists stop_after_click boolean not null default false;
 
+-- The text per locale (iam_translations_valid); iam_campaigns_for picks the
+-- caller's. Empty: every caller gets title, body and buttons as they are.
+alter table public.iam_campaigns
+  add column if not exists translations jsonb not null default '{}';
+-- Dropped first, so that running this file again adds it again.
+alter table public.iam_campaigns
+  drop constraint if exists iam_campaigns_translations_valid,
+  add constraint iam_campaigns_translations_valid
+    check (public.iam_translations_valid(translations, buttons));
+
 -- No policies on purpose: only iam_campaigns_for reads this table.
 alter table public.iam_campaigns enable row level security;
 revoke all on table public.iam_campaigns from public, anon, authenticated;
@@ -160,9 +212,12 @@ $$;
 -- The campaigns the caller may see right now, as a JSON array ordered by
 -- priority, highest first. p_context is what the app says about itself:
 -- {"platform": "android" | "ios" | "web" | "macos" | "windows" | "linux",
---  "app_version": "2.10.0"}. A campaign that targets a platform or a minimum
--- or maximum version is left out when the context does not say it matches.
--- So is a campaign the signed-in caller has reached the frequency cap of.
+--  "app_version": "2.10.0", "locale": "pt-BR"}. A campaign that targets a
+-- platform or a minimum or maximum version is left out when the context does
+-- not say it matches. So is a campaign the signed-in caller has reached the
+-- frequency cap of. Title, body and button texts come from the campaign's
+-- translation for the locale (pt-BR, then pt), each field on its own, and
+-- default to the campaign's own; the translations themselves are not sent.
 create or replace function public.iam_campaigns_for(p_context jsonb default '{}')
 returns jsonb
 language sql
@@ -173,10 +228,14 @@ as $$
   select coalesce(jsonb_agg(jsonb_build_object(
            'id', c.id,
            'layout', c.layout,
-           'title', c.title,
-           'body', c.body,
+           'title', coalesce(tr.exact ->> 'title', tr.lang ->> 'title', c.title),
+           'body', coalesce(tr.exact ->> 'body', tr.lang ->> 'body', c.body),
            'image_url', c.image_url,
-           'buttons', c.buttons,
+           'buttons', (select coalesce(jsonb_agg(b || jsonb_build_object('text', coalesce(tr.exact -> 'buttons' -> (n::int - 1),
+                                                                                         tr.lang -> 'buttons' -> (n::int - 1),
+                                                                                         b -> 'text'))
+                                                 order by n), '[]')
+                         from jsonb_array_elements(c.buttons) with ordinality as x(b, n)),
            'trigger_events', c.trigger_events,
            -- So a cached copy stops showing it offline.
            'ends_at', c.ends_at,
@@ -190,6 +249,11 @@ as $$
          -- as 2.10.0); compare pre-release tags if a campaign ever targets betas.
          -- Null when missing or malformed, which meets no minimum or maximum.
          (select (regexp_match(p_context ->> 'app_version', '^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+]|$)'))::int[] as version) app,
+         -- The translation for the caller's locale and for its language alone
+         -- (pt-BR and pt); null when there is none. Case and _ or - do not matter.
+         lateral (select (select t.value from jsonb_each(c.translations) t where lower(t.key) = l.tag) as exact,
+                         (select t.value from jsonb_each(c.translations) t where lower(t.key) = split_part(l.tag, '-', 1)) as lang
+                    from (select lower(replace(p_context ->> 'locale', '_', '-')) as tag) l) tr,
          -- What the caller was shown; nothing when signed out.
          lateral (select count(*) filter (where e.kind = 'impression') as impressions,
                          max(e.created_at) filter (where e.kind = 'impression') as last_impression,
@@ -217,8 +281,9 @@ $$;
 -- =============================================================================
 
 -- Supabase grants execute on new functions to anon and authenticated by
--- default, so revoking from public alone is not enough. iam_buttons_valid
--- keeps its grants: the check constraint runs it as whoever writes a campaign.
+-- default, so revoking from public alone is not enough. iam_buttons_valid and
+-- iam_translations_valid keep their grants: the check constraints run them as
+-- whoever writes a campaign.
 revoke all on function public.iam_campaigns_for(jsonb) from public, anon, authenticated;
 grant execute on function public.iam_campaigns_for(jsonb) to anon, authenticated;
 -- Signed-out users send no events.

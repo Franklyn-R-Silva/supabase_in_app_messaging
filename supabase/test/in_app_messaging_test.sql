@@ -94,6 +94,21 @@ begin
 end
 $$;
 
+\echo '== upgrade a table made before translations'
+-- Drops its check too.
+alter table public.iam_campaigns drop column translations;
+\ir ../in_app_messaging.sql
+do $$
+begin
+  assert (select is_nullable = 'NO' and column_default = '''{}''::jsonb' from information_schema.columns
+           where table_schema = 'public' and table_name = 'iam_campaigns' and column_name = 'translations'),
+         'running the script again adds translations, not null, empty by default';
+  assert exists (select 1 from pg_constraint
+                  where conrelid = 'public.iam_campaigns'::regclass and conname = 'iam_campaigns_translations_valid'),
+         'and its check';
+end
+$$;
+
 -- The titles iam_campaigns_for gives the current role, in its order.
 create function test.titles(p_context jsonb default '{}') returns text[] language sql as $$
   select coalesce(array_agg(e ->> 'title' order by n), '{}')
@@ -103,8 +118,8 @@ $$;
 do $$
 begin
   assert (select count(*) from pg_proc
-           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 3,
-         'three functions, no duplicates';
+           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 4,
+         'four functions, no duplicates';
   assert (select bool_and(relrowsecurity) from pg_class
            where oid in ('public.iam_campaigns'::regclass, 'public.iam_events'::regclass)),
          'RLS on campaigns and events';
@@ -277,6 +292,70 @@ begin
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, stop_after_click) values ('modal', 'x', null)$q$, '23502');
 
   assert (select count(*) from public.iam_campaigns) = 0, 'nothing was stored';
+end
+$$;
+
+\echo '== translations: valid ones are accepted, a typo is rejected'
+do $$
+declare
+  v_buttons constant jsonb := '[{"text": "Shop", "action": "url", "url": "myapp://store"}, {"text": "Not now", "action": "dismiss"}]';
+  v_bad text;
+begin
+  insert into public.iam_campaigns (layout, title) values ('modal', 'Default');
+  assert (select translations = '{}' from public.iam_campaigns), 'none by default';
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, translations) values ('modal', 'x', null)$q$, '23502');
+
+  insert into public.iam_campaigns (layout, title, buttons, translations) values
+    ('modal', 'Every field', v_buttons,
+     '{"pt-BR": {"title": "Oi", "body": "", "buttons": ["Comprar", "Agora não"]}, "pt": {}, "es-419": {"body": "Hola"},
+       "zh-Hant-TW": {"title": "你好"}, "fil": {"buttons": ["Bilhin", "Hindi ngayon"]}}');
+  insert into public.iam_campaigns (layout, title, translations) values
+    ('modal', 'No buttons', '{"en": {"title": "Hi", "buttons": []}}');
+
+  foreach v_bad in array array[
+    '[]',                                                           -- not an object
+    'null',
+    '{"pt_BR": {"title": "Oi"}}',                                   -- not a BCP 47 tag
+    '{"portuguese": {"title": "Oi"}}',
+    '{"p": {"title": "Oi"}}',
+    '{"": {"title": "Oi"}}',
+    '{"pt-": {"title": "Oi"}}',
+    '{"pt-BR": {"title": "Oi"}, "pt-br": {"title": "Olá"}}',        -- the same tag twice
+    '{"pt": "Oi"}',                                                 -- not an object
+    '{"pt": {"titel": "Oi"}}',                                      -- unknown field
+    '{"pt": {"image_url": "https://example.com/pt.png"}}',
+    '{"pt": {"title": ""}}',                                        -- blank title
+    '{"pt": {"title": " "}}',
+    '{"pt": {"title": null}}',
+    '{"pt": {"title": 1}}',
+    '{"pt": {"body": null}}',
+    '{"pt": {"body": 1}}',
+    '{"pt": {"buttons": ["Comprar"]}}',                             -- one text for two buttons
+    '{"pt": {"buttons": ["Comprar", "Agora não", "Mais"]}}',
+    '{"pt": {"buttons": ["Comprar", ""]}}',
+    '{"pt": {"buttons": ["Comprar", null]}}',
+    '{"pt": {"buttons": ["Comprar", 1]}}',
+    '{"pt": {"buttons": [{"text": "Comprar"}, {"text": "Agora não"}]}}',
+    '{"pt": {"buttons": "Comprar"}}',
+    '{"pt": {"buttons": null}}'
+  ] loop
+    perform test.expect_error(
+      format($q$insert into public.iam_campaigns (layout, title, buttons, translations) values ('modal', 'x', %L, %L)$q$,
+             v_buttons, v_bad),
+      '23514');
+  end loop;
+
+  -- The texts must follow the buttons.
+  perform test.expect_error(
+    $q$update public.iam_campaigns set buttons = '[{"text": "Shop", "action": "url", "url": "myapp://store"}]'
+        where title = 'Every field'$q$,
+    '23514');
+  perform test.expect_error(
+    $q$update public.iam_campaigns set buttons = '[{"text": "Shop", "action": "dismiss"}]' where title = 'No buttons'$q$,
+    '23514');
+
+  assert (select count(*) from public.iam_campaigns) = 3, 'only the valid ones were stored';
+  truncate public.iam_campaigns cascade;
 end
 $$;
 
@@ -497,6 +576,63 @@ begin
 
   perform test.act_as('anon');
   assert public.iam_campaigns_for() = '[]', 'an empty array, not null, when nothing applies';
+  perform test.act_as('postgres');
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+-- The title, body and button texts of the first campaign iam_campaigns_for
+-- gives the current role.
+create function test.texts(p_context jsonb) returns text[] language sql as $$
+  select array[e ->> 'title', e ->> 'body']
+         || array(select b ->> 'text' from jsonb_array_elements(e -> 'buttons') with ordinality as x(b, n) order by n)
+    from (select public.iam_campaigns_for(p_context) -> 0 as e) first
+$$;
+
+\echo '== translations: the exact locale, then its language, then the campaign''s own, per field'
+do $$
+declare
+  v_default constant text[] := array['Sale', 'Half price', 'Shop', 'Not now'];
+  v_odd jsonb;
+  v_one jsonb;
+begin
+  insert into public.iam_campaigns (layout, title, body, buttons, active, priority, translations) values
+    ('modal', 'Sale', 'Half price',
+     '[{"text": "Shop", "action": "url", "url": "myapp://store"}, {"text": "Not now", "action": "dismiss"}]', true, 1,
+     '{"pt-BR": {"title": "Promoção", "buttons": ["Comprar", "Agora não"]},
+       "pt": {"title": "Saldos", "body": "Metade do preço"},
+       "es": {"title": "Oferta", "body": "Mitad de precio", "buttons": ["Comprar", "Ahora no"]},
+       "zh-Hant-TW": {"title": "特價"}}');
+  insert into public.iam_campaigns (layout, title, active) values ('modal', 'Untranslated', true);
+
+  perform test.act_as('anon');
+  assert test.texts('{"locale": "pt-BR"}') = array['Promoção', 'Metade do preço', 'Comprar', 'Agora não'],
+         'pt-BR: its title and buttons, and the body of pt';
+  assert test.texts('{"locale": "pt_br"}') = test.texts('{"locale": "pt-BR"}')
+         and test.texts('{"locale": "PT-br"}') = test.texts('{"locale": "pt-BR"}'),
+         'an underscore or another case is the same locale';
+  assert test.texts('{"locale": "pt-PT"}') = array['Saldos', 'Metade do preço', 'Shop', 'Not now'],
+         'pt-PT has none: pt, with the campaign''s buttons';
+  assert test.texts('{"locale": "pt"}') = test.texts('{"locale": "pt-PT"}'), 'pt itself';
+  assert test.texts('{"locale": "es-MX"}') = array['Oferta', 'Mitad de precio', 'Comprar', 'Ahora no'], 'es-MX: es';
+  assert test.texts('{"locale": "zh-Hant-TW"}') = array['特價', 'Half price', 'Shop', 'Not now'],
+         'zh-Hant-TW: its title, the campaign''s body and buttons';
+  assert test.texts('{"locale": "zh-Hans-CN"}') = v_default, 'zh-Hans-CN: no zh, the campaign''s own';
+  assert test.texts('{"locale": "en-US"}') = v_default, 'en-US: the campaign''s own';
+  foreach v_odd in array array['{}', '[]', '{"locale": null}', '{"locale": ""}', '{"locale": "-"}', '{"locale": "-BR"}',
+                               '{"locale": 5}', '{"locale": ["pt-BR"]}', '{"locale": "Português"}']::jsonb[] loop
+    assert test.texts(v_odd) = v_default, format('%s: the campaign''s own', v_odd);
+  end loop;
+  assert test.texts(null) = v_default, 'a null context: the campaign''s own';
+
+  v_one := public.iam_campaigns_for('{"locale": "pt-BR"}') -> 0;
+  assert v_one -> 'buttons' = '[{"text": "Comprar", "action": "url", "url": "myapp://store"},
+                                {"text": "Agora não", "action": "dismiss"}]',
+         'the actions and urls are the campaign''s';
+  assert not v_one ? 'translations', 'the translations are not sent';
+  assert public.iam_campaigns_for('{"locale": "pt-BR"}') -> 1 ->> 'title' = 'Untranslated'
+         and public.iam_campaigns_for('{"locale": "pt-BR"}') -> 1 -> 'buttons' = '[]',
+         'a campaign without translations as it is';
   perform test.act_as('postgres');
   truncate public.iam_campaigns cascade;
 end

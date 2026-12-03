@@ -1,51 +1,309 @@
-# supabase_in_app_messaging
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_in_app_messaging/main/screenshots/banner.png" alt="supabase_in_app_messaging" width="860">
+</h1>
 
-In-app messaging for Flutter on Supabase: campaigns in Postgres, shown as a banner, modal or card on app events, with frequency caps.
+<p align="center">
+  <a href="https://pub.dev/packages/supabase_in_app_messaging"><img src="https://img.shields.io/pub/v/supabase_in_app_messaging" alt="pub version"></a>
+  <a href="https://pub.dev/packages/supabase_in_app_messaging/score"><img src="https://img.shields.io/pub/points/supabase_in_app_messaging?label=pub%20points&color=brightgreen" alt="pub points"></a>
+  <a href="https://pub.dev/packages/supabase_in_app_messaging/score"><img src="https://img.shields.io/pub/likes/supabase_in_app_messaging" alt="likes"></a>
+  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.32.0-blue" alt="Flutter SDK"></a>
+  <a href="https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Franklyn-R-Silva/supabase_in_app_messaging"><img src="https://api.scorecard.dev/projects/github.com/Franklyn-R-Silva/supabase_in_app_messaging/badge" alt="OpenSSF Scorecard"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+</p>
 
-> **Status:** planning, not published yet. See the [0.1.0 plan](../../issues/1).
+**In-app messaging for Flutter, kept in your Supabase Postgres: campaigns
+chosen on the server for each user, shown inside the running app as a banner,
+modal or card that follows your theme.**
 
-## Database
+```sh
+flutter pub add supabase_in_app_messaging
+```
 
-Run [`supabase/in_app_messaging.sql`](supabase/in_app_messaging.sql) in the SQL editor or as a migration. It is re-runnable and adds:
+Firebase In-App Messaging's model — campaigns with an audience, a schedule and
+trigger events — in the database you already run, with no Firebase project
+next to Supabase, and messages drawn by Flutter, not by a native SDK.
 
-| Object | What it is |
-| --- | --- |
-| `iam_campaigns` | One row per campaign: layout (`banner`, `modal`, `card`), title, body, image URL, up to two buttons, trigger events, priority, `starts_at`/`ends_at`, `active`, and the audience (`everyone`, `signed_in`, or a list of user ids; platforms; minimum app version). Edit it in Supabase Studio. RLS is on and `anon` and `authenticated` have no grants on it. |
-| `iam_campaigns_for(p_context jsonb)` | What the app calls. Returns, as a JSON array with the highest priority first, the campaigns that are active, inside their schedule and meant for `auth.uid()` and the context, e.g. `{"platform": "android", "app_version": "2.10.0"}`. Only the fields needed to render are returned, never the audience rules. Callable by `anon` and `authenticated`. |
-| `iam_buttons_valid(jsonb)` | The check behind `iam_campaigns.buttons`: each button is `{"text", "action": "dismiss"}` or `{"text", "action": "url", "url"}`. |
+> **Not on pub.dev yet.** 0.1.0 is being built in the open; the
+> [plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1)
+> says what is done and what comes next.
 
-Test it on a throwaway Postgres in Docker with `tool/test_sql.sh`.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#campaigns">Campaigns</a> ·
+  <a href="#widgets">Widgets</a> ·
+  <a href="#security">Security</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/tree/main/docs">Documentation</a> ·
+  <a href="https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/CHANGELOG.md">Changelog</a>
+</p>
 
-## Widgets
+## Features
 
-A campaign from `iam_campaigns_for` is shown as a banner (top, swipe up to dismiss), a modal dialog, or a card (bottom, swipe down to dismiss). Back and a tap outside dismiss all three.
+- **Campaigns in your own Postgres** — one table, edited in Supabase Studio or
+  with SQL. They are in your backups, they ship in a migration, and you query
+  them like the rest of your data.
+- **Chosen on the server** — the app makes one call,
+  `iam_campaigns_for(context)`, and gets back only the campaigns meant for it,
+  highest priority first. The audience never reaches the device.
+- **Audience, schedule and priority** — everyone, signed-in users or a list of
+  users; platforms; a minimum app version; a start and an end; a switch that
+  is off until you turn it on.
+- **Banner, modal or card** — Flutter widgets that follow your `Theme`, with
+  a builder to replace any layout and keep the rest.
+- **Accessible** — announced to screen readers, dismissed by back as well as
+  by swipe, scrolling at large text sizes, inside the safe area, readable on
+  tablets.
+- **Locked down** — row level security on with no policies; the function is
+  the only thing a client can call, and invalid campaigns are rejected when
+  you save them.
+
+Coming in 0.1.0: event triggers, frequency caps, metrics, an offline cache and
+live updates — see the [roadmap](#roadmap).
+
+## Quick start
+
+```sh
+flutter pub add supabase_in_app_messaging
+```
+
+### In the database
+
+Run
+[`supabase/in_app_messaging.sql`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/supabase/in_app_messaging.sql)
+once per Supabase project, in the SQL editor or as a migration
+([how](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/getting-started.md#database-setup)).
+It is re-runnable. Then add a campaign:
+
+```sql
+insert into iam_campaigns (layout, title, body, buttons, active)
+values (
+  'card',
+  'Summer sale',
+  'Everything 20% off this week.',
+  '[{"text": "Shop now", "action": "url", "url": "myapp://store"},
+    {"text": "Not now", "action": "dismiss"}]',
+  true
+);
+```
+
+### In the app
 
 ```dart
-final message = InAppMessage.tryParse(json); // null if this version cannot show it
-if (message != null) {
+final campaigns = await Supabase.instance.client.rpc(
+  'iam_campaigns_for',
+  params: {
+    'p_context': {'platform': 'android', 'app_version': '1.4.0'},
+  },
+);
+final message =
+    (campaigns as List).map(InAppMessage.tryParse).nonNulls.firstOrNull;
+if (message != null && context.mounted) {
   final tapped = await showInAppMessage(
     context,
     message,
-    onUrl: (url) => launchUrl(Uri.parse(url)), // a "url" button; your app opens it
+    onUrl: (url) => launchUrl(Uri.parse(url)), // url_launcher, or your router
   );
-  // tapped: the button the user tapped, or null if they dismissed the message.
+  // tapped: the button the user tapped, or null if they dismissed it.
 }
 ```
 
-- Colors, shapes and text styles come from your `Theme` (`CardTheme`, `DialogTheme`, `TextTheme`, `TextButtonTheme`).
-- `builder:` replaces the content of any layout; return null to keep the default for a message. Position, safe area, dismissal and the screen-reader announcement stay:
+`InAppMessage.tryParse` never throws: it returns null for a campaign this
+version cannot show, so a newer layout is skipped instead of shown broken. A
+runnable app that shows all three layouts is in
+[`example/`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/example/lib/main.dart).
 
-  ```dart
-  showInAppMessage(
-    context,
-    message,
-    builder: (context, message, close) => message.layout == InAppMessageLayout.banner
-        ? MyBanner(message, onTap: () => close(message.buttons.firstOrNull))
-        : null,
-  );
-  ```
-- Screen readers announce the title when a message appears, and every button is labeled with its text. Messages scroll instead of overflowing at large text sizes, stay inside the safe area, and are at most 560 wide on tablets and in landscape.
+## Why supabase_in_app_messaging?
+
+Telling users something inside the app — a sale, a new feature, a "please
+update" — at the right moment, to the right people, without shipping a
+release, needs the messages to live outside the app. In an app whose backend
+is Supabase, the usual answer is a Firebase project and its SDK next to it,
+plus Google Analytics for audiences and events, only to show a card.
+`supabase_in_app_messaging` keeps the model in the Postgres you already run.
+
+| | Without it | What `supabase_in_app_messaging` adds |
+|---|---|---|
+| An announcements table the app reads | Every client downloads every row, audience included, and filters on the device | Postgres picks the campaigns; each client sees only its own |
+| Firebase In-App Messaging | A second backend, its console and SDK beside Supabase; messages drawn natively, outside your Flutter theme | The same model in your database, edited in Studio, drawn by Flutter widgets you can replace |
+| A dialog coded into the app | A store release to change the text or stop showing it | A row update, picked up on the next fetch |
+
+### When something else is enough
+
+| You want | Enough on its own | `supabase_in_app_messaging` adds |
+|---|---|---|
+| One announcement, once | `showDialog` and a flag in `shared_preferences` | An audience, a schedule, priorities, and no release to change it |
+| In-app messages in an app that already runs on Firebase | [`firebase_in_app_messaging`](https://pub.dev/packages/firebase_in_app_messaging) | The campaigns in your Postgres, next to your data, in your theme |
+| Push notifications | [`supabase_realtime_push`](https://pub.dev/packages/supabase_realtime_push), or FCM | Messages inside the running app, not in the notification tray |
+
+## Campaigns
+
+A campaign is a row: what to show, who sees it, and when.
+
+```sql
+-- Only signed-in Android users on 2.10.0 or later, for December.
+insert into iam_campaigns
+  (layout, title, body, audience, platforms, min_app_version, starts_at, ends_at, priority, active)
+values
+  ('banner', 'Dark mode is here', 'Turn it on in Settings.', 'signed_in',
+   '{android}', '2.10.0', '2026-12-01', '2027-01-01', 10, true);
+
+select iam_campaigns_for('{"platform": "android", "app_version": "2.10.0"}');
+-- [{"id": "…", "layout": "banner", "title": "Dark mode is here", …}]
+```
+
+| Column | Picks |
+|---|---|
+| `audience`, `user_ids` | `everyone`, `signed_in`, or the users in `user_ids` — read from the JWT |
+| `platforms` | `android`, `ios`, `web`, `macos`, `windows`, `linux`; null is all |
+| `min_app_version` | `major.minor.patch`, compared as numbers (`2.10.0` is after `2.9.0`) |
+| `starts_at`, `ends_at`, `active` | When it runs, and the switch, off by default |
+| `priority` | Higher shows first |
+| `trigger_events` | The app events that may show it; `app_open` by default |
+
+A check constraint keeps every campaign showable — a known layout, a title, at
+most two well-formed buttons — so a typo is caught when you save it, not on the
+device.
+→ [Every column, and what the app receives](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md)
+
+## Widgets
+
+```dart
+final tapped = await showInAppMessage(context, message, onUrl: openUrl);
+```
+
+| Layout | Where | Dismissed by |
+|---|---|---|
+| `banner` | A strip at the top, the screen under it not dimmed | Swiping up, back, a tap outside |
+| `modal` | A dialog in the middle | Back, a tap outside |
+| `card` | A card at the bottom | Swiping down, back, a tap outside |
+
+Colors, shapes and text come from your `Theme` (`CardTheme`, `DialogTheme`,
+`TextTheme`, `TextButtonTheme`). `builder:` replaces the content of any layout,
+and the position, safe area, dismissal and screen-reader announcement stay:
+
+```dart
+showInAppMessage(
+  context,
+  message,
+  builder: (context, message, close) =>
+      message.layout == InAppMessageLayout.banner
+          ? MyBanner(message, onTap: () => close(message.buttons.firstOrNull))
+          : null, // null keeps the default for this message
+);
+```
+
+→ [Layouts, theming, the builder and accessibility](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/widgets.md)
+
+## Security
+
+- Clients **cannot read or write `iam_campaigns`**: row level security is on
+  with no policies, and `anon` and `authenticated` have no privileges on it.
+- They **can call `iam_campaigns_for`**, a `security definer` function that
+  returns the campaigns meant for them. Nothing else.
+- **Who the user is comes from the JWT**, so a campaign for a list of users
+  reaches only them.
+- **Platform and app version are claimed by the client.** They decide who is
+  shown a campaign; they do not hide it. Treat every campaign that is not for a
+  list of users as public.
+
+Supabase's Security Advisor flags `iam_campaigns_for` as a security definer
+function `anon` can execute. That is expected: it is the only way in.
+→ [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md)
+
+## Documentation
+
+| | |
+|---|---|
+| [Getting started](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/getting-started.md) | Installing, running the SQL in the SQL editor or as a migration, the first campaign on screen |
+| [Campaigns](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md) | Every column, the audience, schedule and priority, buttons, trigger events, what the app receives |
+| [Widgets](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/widgets.md) | `tryParse`, `showInAppMessage`, the three layouts, theming, the builder, accessibility |
+| [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md) | What clients can and cannot do, the claimed context, `service_role` |
+
+**With an AI assistant:** point the agent at
+[`llms.txt`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/llms.txt),
+an index of these pages, so it answers from the current API instead of
+guessing.
+
+## FAQ
+
+### Do I need `supabase_flutter`?
+
+No. The widgets need only Flutter, and the app calls `iam_campaigns_for` with
+whatever Supabase client it already has. In a `supabase_flutter` app that is
+`Supabase.instance.client`.
+
+### I added a campaign and the app does not show it
+
+`iam_campaigns_for` returns only what is showable right now. Check, in order:
+`active` is true (it is off by default); `starts_at` has passed and `ends_at`
+has not; the audience matches (`signed_in` needs a session); and if the
+campaign targets `platforms` or a `min_app_version`, the app sends that
+`platform` and `app_version` in the context — a campaign that targets them is
+left out when the context does not say it matches.
+
+### Can users read other users' campaigns, or the audience?
+
+No. Clients can only call `iam_campaigns_for`, which reads the user from the
+JWT and returns the fields a message needs, never `user_ids`, platforms or
+versions. They can claim any platform or app version, which reveals the
+campaigns targeted at it — so never put anything private in a campaign that is
+not for a list of users.
+
+### Can I use my own design?
+
+Yes: `builder` replaces the content of any layout, per message, and returning
+null keeps the default. Position, dismissal and accessibility stay.
+
+### How does a button open a link?
+
+A `url` button closes the message and hands its url to `onUrl`. The package
+opens nothing itself — call `url_launcher`, or your router for a deep link.
+
+### Where do images come from?
+
+Any `http://` or `https://` URL, such as a public Supabase Storage bucket's.
+An image that fails to load is left out and the message is shown without it.
+
+### Is there an admin UI?
+
+Supabase Studio is the editor: the Table Editor for rows, the SQL editor for
+anything else.
+
+### Does it send push notifications?
+
+No. In-app messages show inside the running app. For notifications, see
+[`supabase_realtime_push`](https://pub.dev/packages/supabase_realtime_push).
+
+### Which Flutter versions does it support?
+
+Flutter 3.32 and newer, on Android, iOS, web, Windows, macOS and Linux: the
+messages are plain Flutter widgets.
+
+## Roadmap
+
+Tracked in the [0.1.0 plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1):
+a client that fetches the campaigns for the signed-in user
+([#19](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/19)),
+event triggers and `app_open` ([#3](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/3)),
+a maximum app version ([#11](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/11)),
+frequency caps ([#5](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/5)),
+impression, click and dismissal metrics ([#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7)),
+an offline cache ([#8](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/8)),
+live updates over Realtime ([#6](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/6)),
+and a testing fake ([#12](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/12)).
+
+## Contributing
+
+Pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the dev
+setup, the Dart and SQL tests and the commit format.
+Start with a
+[`good first issue`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/labels/good%20first%20issue);
+questions go to
+[issues](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/new/choose).
+[Code of Conduct](CODE_OF_CONDUCT.md) · [Security Policy](SECURITY.md) ·
+[Changelog](CHANGELOG.md)
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © Franklyn R. Silva

@@ -1,3 +1,5 @@
+// material_ui needs Flutter 3.47; material.dart stays while the floor is 3.32.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_in_app_messaging/supabase_in_app_messaging.dart';
@@ -64,7 +66,9 @@ void main() {
         expect(find.text('Everything 20% off this week.'), findsOneWidget);
         expect(
           tester.getSemantics(routeName),
-          isSemantics(
+          // isSemantics is 3.41+; this matches the same way on the 3.32 floor.
+          // ignore: deprecated_member_use
+          containsSemantics(
             label: 'Summer sale',
             namesRoute: true,
             scopesRoute: true,
@@ -73,7 +77,8 @@ void main() {
         for (final text in ['Shop now', 'Not now']) {
           expect(
             tester.getSemantics(find.widgetWithText(TextButton, text)),
-            isSemantics(label: text, isButton: true, hasTapAction: true),
+            // ignore: deprecated_member_use
+            containsSemantics(label: text, isButton: true, hasTapAction: true),
           );
         }
         semantics.dispose();

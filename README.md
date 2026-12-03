@@ -57,6 +57,13 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
 - **Frequency caps** — at most N impressions per user, a minimum time
   between two, or never again after a click. Counted on the server across
   devices, and on the device when offline or signed out.
+- **Works offline** — the campaigns last fetched are cached on the device, so
+  a launch without a network still shows the `app_open` one, and events wait
+  in a queue until they can be sent.
+- **Metrics in SQL** — impressions, clicks, click-through rate, dismissals and
+  unique users per campaign and day, in the `iam_campaign_stats` view.
+- **Translated** — a campaign's title, body and buttons per locale; the
+  server sends each device only the text for its language.
 - **Banner, modal or card** — Flutter widgets that follow your `Theme`, with
   a builder to replace any layout and keep the rest.
 - **Accessible** — announced to screen readers, dismissed by back as well as
@@ -66,7 +73,7 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
   are all a client can call, and invalid campaigns are rejected when you save
   them.
 
-Coming in 0.1.0: metrics, an offline cache and live updates —
+Coming in 0.1.0: live updates and a testing fake —
 see the [roadmap](#roadmap).
 
 ## Quick start
@@ -183,6 +190,7 @@ select iam_campaigns_for('{"platform": "android", "app_version": "2.10.0"}');
 | `starts_at`, `ends_at`, `active` | When it runs, and the switch, off by default |
 | `priority` | Higher shows first |
 | `trigger_events` | The app events that may show it; `app_open` by default |
+| `translations` | The title, body and button texts per locale, picked from the device's |
 | `max_impressions`, `min_interval`, `stop_after_click` | How often one user sees it: at most N times, at least this long apart, or never after a click |
 
 A check constraint keeps every campaign showable — a known layout, a title, at
@@ -225,8 +233,9 @@ showInAppMessage(
   with no policies, and `anon` and `authenticated` have no privileges on it.
 - They **can call `iam_campaigns_for`**, a `security definer` function that
   returns the campaigns meant for them, and, when signed in, `iam_track`,
-  which records what they were shown as their own `auth.uid()`. Nothing
-  else.
+  which records what they were shown as their own `auth.uid()`, at most 300
+  events an hour. Nothing else: they cannot read the events back, or the
+  `iam_campaign_stats` metrics.
 - **Who the user is comes from the JWT**, so a campaign for a list of users
   reaches only them.
 - **Platform and app version are claimed by the client.** They decide who is
@@ -243,8 +252,10 @@ function `anon` can execute. That is expected: it is the only way in.
 |---|---|
 | [Getting started](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/getting-started.md) | Installing, running the SQL in the SQL editor or as a migration, the first campaign on screen |
 | [Frequency caps](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/frequency-caps.md) | `max_impressions`, `min_interval`, `stop_after_click`, where they are counted, `iam_events` |
+| [Offline](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/offline.md) | What the device caches per project and user, the event queue, an offline launch |
+| [Metrics](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/metrics.md) | `iam_campaign_stats`, `iam_track`'s limits, pruning old events |
 | [The client API](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md) | `initialize`, fetching, triggers, `app_open`, suppressing and vetoing messages |
-| [Campaigns](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md) | Every column, the audience, schedule and priority, buttons, trigger events, what the app receives |
+| [Campaigns](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md) | Every column, the audience, schedule and priority, buttons, trigger events, translations, what the app receives |
 | [Recipes](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/recipes.md) | An onboarding tip, a rating prompt, a new feature announcement and an update prompt, as SQL and Dart to copy |
 | [Widgets](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/widgets.md) | `tryParse`, `showInAppMessage`, the three layouts, theming, the builder, accessibility |
 | [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md) | What clients can and cannot do, the claimed context, `service_role` |
@@ -264,7 +275,7 @@ image-only one has no equivalent. Firebase's per-device frequency limit
 becomes caps per user and per device, which are off until you set them.
 Audiences are signed-in users or lists of users instead of Analytics
 audiences, and impressions, clicks and dismissals land in `iam_events`, in
-your database.
+your database, summed per day by the `iam_campaign_stats` view.
 → [The API side by side, and how to switch](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/migrating-from-firebase.md)
 
 ## FAQ
@@ -319,9 +330,10 @@ only the image.
 
 ### How many people saw a campaign?
 
-For signed-in users, `iam_events` has a row per impression, click and
-dismissal; count them in the SQL editor. Signed-out users send nothing.
-→ [Analytics and `iam_events`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/migrating-from-firebase.md#analytics-and-iam_events)
+`iam_campaign_stats` has impressions, clicks, click-through rate, dismissals
+and unique users per campaign and day, from the events of signed-in users;
+signed-out users send nothing. Read it in the SQL editor.
+→ [Metrics](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/metrics.md)
 
 ### Is there an admin UI?
 
@@ -341,9 +353,7 @@ messages are plain Flutter widgets.
 ## Roadmap
 
 Tracked in the [0.1.0 plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1):
-impression, click and dismissal metrics ([#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7)),
-an offline cache ([#8](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/8)),
-live updates over Realtime ([#6](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/6)),
+live updates over Realtime ([#6](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/6))
 and a testing fake ([#12](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/12)).
 
 ## Contributing

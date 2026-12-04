@@ -343,6 +343,43 @@ void main() {
       expect(requests, hasLength(2));
     });
 
+    testWidgets('a fetch that fails after a change of user fetches again for '
+        'the new user', (tester) async {
+      final first = Completer<http.Response>();
+      respond = () => first.future;
+      await start(tester);
+
+      respond = () => json([campaign('mine')]);
+      await signIn('user-b');
+      await tester.pump();
+      first.completeError(http.ClientException('timed out'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Message mine'), findsOneWidget);
+      expect(requests, hasLength(2));
+    });
+
+    testWidgets('a trigger before the client hears of a change of user never '
+        'shows the last user\'s campaigns', (tester) async {
+      respond = () => json([
+        campaign('anon', events: ['promo']),
+      ]);
+      // The app's own listener, which hears of the sign-in first.
+      InAppMessaging? messaging;
+      final appListener = client.auth.onAuthStateChange.listen((state) {
+        if (state.session?.user.id == 'user-b') messaging?.trigger('promo');
+      });
+      addTearDown(appListener.cancel);
+      messaging = await start(tester);
+
+      respond = () => throw http.ClientException('offline');
+      await signIn('user-b');
+      await tester.pumpAndSettle();
+
+      expect(message, findsNothing);
+      expect(await stored(keyOf('seen', 'user-b')), isNull);
+    });
+
     test('a client built with accessToken fetches without auth', () async {
       final thirdParty = liveClient(
         accessToken: () async => 'third-party-token',
@@ -446,6 +483,22 @@ void main() {
       messaging.trigger('promo');
       await tester.pumpAndSettle();
       expect(find.text('Message b'), findsOneWidget);
+    });
+
+    testWidgets('a message whose navigator went away does not hold back the '
+        'next', (tester) async {
+      respond = () => json([campaign('a')]);
+      final messaging = await start(tester);
+      expect(message, findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const Text('home')),
+      );
+      messaging.trigger('app_open');
+      await tester.pumpAndSettle();
+
+      expect(message, findsOneWidget);
     });
 
     testWidgets('shows nothing while messages are suppressed', (tester) async {
@@ -705,6 +758,44 @@ void main() {
         await expectShown(tester, messaging, null, event: 'app_open');
       });
     }
+
+    testWidgets('a store that cannot be read holds the cache, the caps and '
+        'the queue for a second initialize in the same run', (tester) async {
+      SharedPreferences.resetStatic();
+      SharedPreferencesStorePlatform.instance = _FailingStore(reads: true);
+      await signIn('user-memory');
+      respond = () => json([
+        {...campaign('a'), 'max_impressions': 1},
+        campaign('b', events: ['promo']),
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const Text('home')),
+      );
+      final first = await InAppMessaging.initialize(
+        client,
+        appVersion: '1.2.3',
+        navigatorKey: navigatorKey,
+      );
+      await tester.pumpAndSettle();
+      await close(tester);
+      first.dispose();
+
+      respond = () => throw http.ClientException('offline');
+      respondTrack = () => http.Response('', 204);
+      tracked.clear();
+      final second = await init(key: navigatorKey);
+      await tester.pumpAndSettle();
+      expect(message, findsNothing, reason: 'a reached its cap');
+      await expectShown(tester, second, 'b');
+
+      expect(
+        [
+          for (final event in (tracked.first! as Map)['p_events'] as List)
+            (event['campaign_id'], event['kind']),
+        ],
+        [('a', 'impression'), ('a', 'dismiss'), ('b', 'impression')],
+      );
+    });
   });
 
   group('offline cache', () {
@@ -981,6 +1072,28 @@ void main() {
         socket!.signal();
         async.elapse(wait);
         expect(requests, hasLength(2), reason: 'nothing after dispose');
+      });
+    });
+
+    test('a signal whose wait ends during an older fetch fetches again '
+        'after it', () {
+      final on = liveClient();
+      fakeAsync((async) {
+        final messaging = startLive(async, on);
+        final slow = Completer<http.Response>();
+        respond = () => slow.future;
+        unawaited(messaging.fetch());
+        async.flushMicrotasks();
+        expect(requests, hasLength(1));
+
+        socket!.signal();
+        async.elapse(wait);
+        expect(requests, hasLength(1), reason: 'it waits for that fetch');
+        respond = () => json([]);
+        slow.complete(json([]));
+        async.flushMicrotasks();
+        expect(requests, hasLength(2), reason: 'it may predate the change');
+        messaging.dispose();
       });
     });
 

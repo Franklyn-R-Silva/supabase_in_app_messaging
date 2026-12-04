@@ -79,6 +79,15 @@ void main() {
     }
   });
 
+  test('reads a min_interval_seconds too long for a Duration as the '
+      'longest, without throwing', () {
+    final message = InAppMessage.tryParse({
+      ...campaign,
+      'min_interval_seconds': 1e303,
+    });
+    expect(message?.minInterval, greaterThan(const Duration(days: 1000000)));
+  });
+
   test('leaves out malformed buttons and keeps the rest', () {
     final message = InAppMessage.tryParse({
       ...campaign,

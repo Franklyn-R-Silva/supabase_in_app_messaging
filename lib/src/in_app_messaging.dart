@@ -88,6 +88,9 @@ class InAppMessaging {
   // Null when the store could not be read: the caps, the cache and the
   // event queue then hold until the app closes.
   final SharedPreferences? _prefs;
+  // Stands in for the store when it cannot be read; static, so that a
+  // second instance in the same run finds what the first one kept.
+  static final _memory = <String, String>{};
   // What this device saw, per storage key (project and user), per campaign.
   final _seen = <String, Map<String, Seen>>{};
   // The events not sent yet, oldest first, per storage key.
@@ -207,21 +210,28 @@ class InAppMessaging {
 
   Future<void> _fetch() async {
     final user = _userOf(_client);
-    final response = await _client
-        .rpc(
-          'iam_campaigns_for',
-          params: {
-            'p_context': {
-              'platform': kIsWeb
-                  ? 'web'
-                  : defaultTargetPlatform.name.toLowerCase(),
-              'app_version': _appVersion,
-              'locale': WidgetsBinding.instance.platformDispatcher.locale
-                  .toLanguageTag(),
+    final Object? response;
+    try {
+      response = await _client
+          .rpc(
+            'iam_campaigns_for',
+            params: {
+              'p_context': {
+                'platform': kIsWeb
+                    ? 'web'
+                    : defaultTargetPlatform.name.toLowerCase(),
+                'app_version': _appVersion,
+                'locale': WidgetsBinding.instance.platformDispatcher.locale
+                    .toLanguageTag(),
+              },
             },
-          },
-        )
-        .timeout(_fetchTimeout);
+          )
+          .timeout(_fetchTimeout);
+    } catch (_) {
+      if (_disposed || _userOf(_client) == user) rethrow;
+      // The new user's fetch shares this call: its failure is not theirs.
+      return _fetch();
+    }
     if (_disposed) return;
     // Signed in or out during the call: these campaigns are someone else's.
     if (_userOf(_client) != user) return _fetch();
@@ -296,7 +306,18 @@ class InAppMessaging {
       Duration(milliseconds: 1000 + _random.nextInt(4000)),
       () {
         _debounce = null;
-        _fetchInBackground();
+        // A fetch still in flight may have read the campaigns before the
+        // change: fetch again after it.
+        final inFlight = _inFlight;
+        if (inFlight == null) {
+          _fetchInBackground();
+        } else {
+          unawaited(
+            inFlight.then((_) {}, onError: (Object _) {}).then((_) {
+              if (!_disposed) _fetchInBackground();
+            }),
+          );
+        }
       },
     );
   }
@@ -304,7 +325,7 @@ class InAppMessaging {
   void _authChanged() {
     final user = _userOf(_client);
     // A token refresh, or an event replayed to a new listener.
-    if (user == _user) return;
+    if (_disposed || user == _user) return;
     _user = user;
     _messages = _cachedFor(user);
     _fetchInBackground();
@@ -342,6 +363,8 @@ class InAppMessaging {
   void trigger(String event) {
     final context = _navigatorKey.currentContext;
     if (context == null || _showing || messagesSuppressed) return;
+    // The app's own auth listener can run before this client's.
+    _authChanged();
     final user = _userOf(_client);
     final message = firstToShow(
       _messages,
@@ -375,7 +398,7 @@ class InAppMessaging {
   // which starts it over.
   Object? _read(String key) {
     try {
-      final json = _prefs?.getString(key);
+      final json = _prefs == null ? _memory[key] : _prefs.getString(key);
       return json == null ? null : jsonDecode(json);
     } catch (_) {
       return null;
@@ -384,7 +407,12 @@ class InAppMessaging {
 
   Future<void> _write(String key, Object? value) async {
     try {
-      await _prefs?.setString(key, jsonEncode(value));
+      final json = jsonEncode(value);
+      if (_prefs == null) {
+        _memory[key] = json;
+      } else {
+        await _prefs.setString(key, json);
+      }
     } catch (_) {
       // Best effort: it still holds until the app closes.
     }

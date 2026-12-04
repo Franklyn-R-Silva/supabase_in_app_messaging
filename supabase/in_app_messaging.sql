@@ -326,6 +326,11 @@ as $$
            'stop_after_click', c.stop_after_click
          ) order by c.priority desc, c.starts_at desc, c.id), '[]')
     from public.iam_campaigns c,
+         -- The caller; null when signed out. A third-party sign-in whose user id
+         -- is not a uuid (Firebase Auth, Clerk, Auth0) counts as signed out:
+         -- auth.uid() raises on it.
+         (select case when auth.jwt() ->> 'sub' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                      then auth.uid() end as id) me,
          -- shortcut: a pre-release or build suffix is ignored (2.10.0-beta counts
          -- as 2.10.0); compare pre-release tags if a campaign ever targets betas.
          -- Null when missing or malformed, which meets no minimum or maximum.
@@ -340,14 +345,14 @@ as $$
                          max(e.created_at) filter (where e.kind = 'impression') as last_impression,
                          coalesce(bool_or(e.kind = 'click'), false) as clicked
                     from public.iam_events e
-                   where e.user_id = auth.uid() and e.campaign_id = c.id) seen
+                   where e.user_id = me.id and e.campaign_id = c.id) seen
    where c.active
      and c.starts_at <= now()
      and (c.ends_at is null or c.ends_at > now())
      and case c.audience
            when 'everyone' then true
-           when 'signed_in' then auth.uid() is not null
-           when 'users' then auth.uid() = any (c.user_ids)
+           when 'signed_in' then me.id is not null
+           when 'users' then me.id = any (c.user_ids)
          end
      and (c.platforms is null or p_context ->> 'platform' = any (c.platforms))
      and (c.min_app_version is null or app.version >= string_to_array(c.min_app_version, '.')::int[])

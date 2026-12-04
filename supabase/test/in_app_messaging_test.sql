@@ -20,8 +20,14 @@ create role service_role nologin bypassrls;
 
 create schema auth;
 grant usage on schema auth to anon, authenticated, service_role;
+-- As Supabase defines them, on the claims PostgREST sets from the JWT.
+create function auth.jwt() returns jsonb language sql stable as $$
+  select coalesce(nullif(current_setting('request.jwt.claim', true), ''),
+                  nullif(current_setting('request.jwt.claims', true), ''))::jsonb
+$$;
 create function auth.uid() returns uuid language sql stable as $$
-  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+  select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
+                  (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
 $$;
 create table auth.users (id uuid primary key);
 insert into auth.users (id) values (md5('alice')::uuid), (md5('bob')::uuid);
@@ -47,7 +53,7 @@ create function test.act_as(p_role text, p_user uuid default null)
 returns void language plpgsql as $$
 begin
   perform set_config('role', p_role, true);
-  perform set_config('request.jwt.claim.sub', coalesce(p_user::text, ''), true);
+  perform set_config('request.jwt.claims', jsonb_build_object('role', p_role, 'sub', p_user)::text, true);
 end
 $$;
 
@@ -637,6 +643,27 @@ begin
   assert test.titles() = array['Everyone', 'Signed in', 'Listed'], 'alice is listed';
   perform test.act_as('authenticated', md5('carol')::uuid);
   assert test.titles() = array['Everyone', 'Signed in', 'Listed'], 'carol is listed';
+  perform test.act_as('postgres');
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== a third-party sign-in whose user id is not a uuid counts as signed out'
+do $$
+declare
+  v_sub text;
+begin
+  insert into public.iam_campaigns (layout, title, active, priority, audience, user_ids) values
+    ('modal', 'Everyone',  true, 3, 'everyone',  null),
+    ('modal', 'Signed in', true, 2, 'signed_in', null),
+    ('modal', 'Listed',    true, 1, 'users',     array[md5('alice')::uuid]);
+
+  -- Firebase Auth, Clerk and Auth0 user ids, on which auth.uid() raises.
+  foreach v_sub in array array['kOg4M9H2oYbX1cQwE3rTz8uVnP52', 'user_2abcDEF', 'auth0|65f1c2d3e4'] loop
+    perform test.act_as('authenticated');
+    perform set_config('request.jwt.claims', jsonb_build_object('role', 'authenticated', 'sub', v_sub)::text, true);
+    assert test.titles() = array['Everyone'], format('%s sees what anon sees', v_sub);
+  end loop;
   perform test.act_as('postgres');
   truncate public.iam_campaigns cascade;
 end

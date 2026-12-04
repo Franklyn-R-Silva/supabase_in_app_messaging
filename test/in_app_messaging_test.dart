@@ -742,6 +742,44 @@ void main() {
         await expectShown(tester, messaging, null, event: 'app_open');
       });
     }
+
+    testWidgets('a store that cannot be read holds the cache, the caps and '
+        'the queue for a second initialize in the same run', (tester) async {
+      SharedPreferences.resetStatic();
+      SharedPreferencesStorePlatform.instance = _FailingStore(reads: true);
+      await signIn('user-memory');
+      respond = () => json([
+        {...campaign('a'), 'max_impressions': 1},
+        campaign('b', events: ['promo']),
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const Text('home')),
+      );
+      final first = await InAppMessaging.initialize(
+        client,
+        appVersion: '1.2.3',
+        navigatorKey: navigatorKey,
+      );
+      await tester.pumpAndSettle();
+      await close(tester);
+      first.dispose();
+
+      respond = () => throw http.ClientException('offline');
+      respondTrack = () => http.Response('', 204);
+      tracked.clear();
+      final second = await init(key: navigatorKey);
+      await tester.pumpAndSettle();
+      expect(message, findsNothing, reason: 'a reached its cap');
+      await expectShown(tester, second, 'b');
+
+      expect(
+        [
+          for (final event in (tracked.first! as Map)['p_events'] as List)
+            (event['campaign_id'], event['kind']),
+        ],
+        [('a', 'impression'), ('a', 'dismiss'), ('b', 'impression')],
+      );
+    });
   });
 
   group('offline cache', () {

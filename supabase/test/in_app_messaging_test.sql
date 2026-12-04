@@ -161,8 +161,8 @@ declare
   v_all text := 'select, insert, update, delete, truncate, references, trigger';
 begin
   assert (select count(*) from pg_proc
-           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 5,
-         'five functions, no duplicates';
+           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 6,
+         'six functions, no duplicates';
   assert (select bool_and(relrowsecurity) from pg_class
            where oid in ('public.iam_campaigns'::regclass, 'public.iam_events'::regclass)),
          'RLS on campaigns and events';
@@ -203,7 +203,7 @@ begin
   assert (select string_agg(proname, ' ' order by proname) from pg_proc
            where pronamespace = 'public'::regnamespace and proname like 'iam\_%'
              and has_function_privilege('service_role', oid, 'execute'))
-         = 'iam_buttons_valid iam_campaigns_for iam_prune_events iam_translations_valid',
+         = 'iam_blank iam_buttons_valid iam_campaigns_for iam_prune_events iam_translations_valid',
          'service_role may call every function but iam_track';
   assert (select 'security_invoker=true' = any (reloptions) from pg_class
            where oid = 'public.iam_campaign_stats'::regclass),
@@ -483,6 +483,12 @@ begin
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title) values ('popup', 'x')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title) values (null, 'x')$q$, '23502');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title) values ('modal', ' ')$q$, '23514');
+  -- Blank as Dart's trim sees it, which the app would drop.
+  foreach v_bad in array array[E'\t\n', chr(11), chr(160), chr(12288) || chr(65279), chr(8192) || chr(8202)] loop
+    perform test.expect_error(
+      format($q$insert into public.iam_campaigns (layout, title) values ('modal', %L)$q$, v_bad), '23514');
+  end loop;
+  assert not public.iam_blank(chr(160) || 'Hi' || chr(9)), 'text inside the spaces is not blank';
 
   foreach v_bad in array array[
     '{}',                                                                   -- not an array
@@ -491,11 +497,13 @@ begin
     '["Open"]',                                                             -- not an object
     '[{"action": "dismiss"}]',                                              -- no text
     '[{"text": "", "action": "dismiss"}]',
+    '[{"text": "\u00a0", "action": "dismiss"}]',
     '[{"text": 1, "action": "dismiss"}]',
     '[{"text": "Open"}]',                                                   -- no action
     '[{"text": "Open", "action": "call"}]',                                 -- unknown action
     '[{"text": "Open", "action": "url"}]',                                  -- url action without url
     '[{"text": "Open", "action": "url", "url": ""}]',
+    '[{"text": "Open", "action": "url", "url": "\t"}]',
     '[{"text": "Open", "action": "url", "url": 5}]',
     '[{"text": "Close", "action": "dismiss", "url": "myapp://x"}]',         -- dismiss with a url
     '[{"text": "Open", "action": "url", "url": "myapp://x", "color": "red"}]' -- unknown key
@@ -569,6 +577,7 @@ begin
     '{"pt": {"image_url": "https://example.com/pt.png"}}',
     '{"pt": {"title": ""}}',                                        -- blank title
     '{"pt": {"title": " "}}',
+    '{"pt": {"title": "\u3000"}}',
     '{"pt": {"title": null}}',
     '{"pt": {"title": 1}}',
     '{"pt": {"body": null}}',
@@ -576,6 +585,7 @@ begin
     '{"pt": {"buttons": ["Comprar"]}}',                             -- one text for two buttons
     '{"pt": {"buttons": ["Comprar", "Agora não", "Mais"]}}',
     '{"pt": {"buttons": ["Comprar", ""]}}',
+    '{"pt": {"buttons": ["Comprar", "\u00a0"]}}',
     '{"pt": {"buttons": ["Comprar", null]}}',
     '{"pt": {"buttons": ["Comprar", 1]}}',
     '{"pt": {"buttons": [{"text": "Comprar"}, {"text": "Agora não"}]}}',

@@ -26,6 +26,18 @@
 -- Campaigns
 -- =============================================================================
 
+-- Whether p_text is empty or only whitespace as Dart's String.trim sees it
+-- (tabs, line breaks, no-break and other Unicode spaces), so that a title or
+-- button the app would drop as blank is rejected on save instead.
+create or replace function public.iam_blank(p_text text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select p_text !~ '[^\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'
+$$;
+
 -- Up to two buttons, in order, each one of:
 --   {"text": "Shop now", "action": "url", "url": "myapp://store"}  hands the url to the app
 --   {"text": "Not now", "action": "dismiss"}                         closes the message
@@ -46,11 +58,11 @@ as $$
        where case
          when jsonb_typeof(b) <> 'object' then true
          else jsonb_typeof(b -> 'text') is distinct from 'string'
-           or btrim(b ->> 'text') = ''
+           or public.iam_blank(b ->> 'text')
            or b - array['text', 'action', 'url'] <> '{}'
            or case b ->> 'action'
                 when 'dismiss' then b ? 'url'
-                when 'url' then jsonb_typeof(b -> 'url') is distinct from 'string' or btrim(b ->> 'url') = ''
+                when 'url' then jsonb_typeof(b -> 'url') is distinct from 'string' or public.iam_blank(b ->> 'url')
                 else true
               end
        end
@@ -84,7 +96,7 @@ as $$
                -- A missing title or body is null here, which is valid.
                else t.value - array['title', 'body', 'buttons'] <> '{}'
                  or jsonb_typeof(t.value -> 'title') <> 'string'
-                 or btrim(t.value ->> 'title') = ''
+                 or public.iam_blank(t.value ->> 'title')
                  or jsonb_typeof(t.value -> 'body') <> 'string'
                  or case
                       when not t.value ? 'buttons' then false
@@ -93,7 +105,7 @@ as $$
                       else jsonb_array_length(t.value -> 'buttons') <> jsonb_array_length(p_buttons)
                         or exists (select 1
                                      from jsonb_array_elements(t.value -> 'buttons') b
-                                    where jsonb_typeof(b) <> 'string' or btrim(b #>> '{}') = '')
+                                    where jsonb_typeof(b) <> 'string' or public.iam_blank(b #>> '{}'))
                     end
              end
     )
@@ -103,7 +115,8 @@ $$;
 create table if not exists public.iam_campaigns (
   id              uuid primary key default gen_random_uuid(),
   layout          text not null check (layout in ('banner', 'modal', 'card')),
-  title           text not null check (btrim(title) <> ''),
+  -- Not blank: iam_campaigns_title_check, below.
+  title           text not null,
   body            text not null default '',
   image_url       text check (image_url ~ '^https?://\S+$'),
   buttons         jsonb not null default '[]' check (public.iam_buttons_valid(buttons)),
@@ -138,6 +151,12 @@ create table if not exists public.iam_campaigns (
 
 -- Columns added after the first version go here, not in create table, so that
 -- running this file again upgrades a table an earlier version made.
+
+-- Dropped first, so that running this file again replaces the btrim check of
+-- earlier versions, which let a title of only a tab or a no-break space in.
+alter table public.iam_campaigns
+  drop constraint if exists iam_campaigns_title_check,
+  add constraint iam_campaigns_title_check check (not public.iam_blank(title));
 
 -- Null is every version. Exclusive: shown below it, as an update prompt.
 alter table public.iam_campaigns
@@ -432,6 +451,7 @@ $install$;
 -- not enough. service_role too: the grants below give back what it needs, so
 -- it has the same in a project with default grants and in one without.
 revoke all on function
+  public.iam_blank(text),
   public.iam_buttons_valid(jsonb),
   public.iam_translations_valid(jsonb, jsonb),
   public.iam_campaigns_for(jsonb),
@@ -439,7 +459,8 @@ revoke all on function
   public.iam_prune_events(interval)
   from public, anon, authenticated, service_role;
 -- The check constraints run these as whoever writes a campaign.
-grant execute on function public.iam_buttons_valid(jsonb), public.iam_translations_valid(jsonb, jsonb)
+grant execute on function
+  public.iam_blank(text), public.iam_buttons_valid(jsonb), public.iam_translations_valid(jsonb, jsonb)
   to service_role;
 grant execute on function public.iam_campaigns_for(jsonb) to anon, authenticated, service_role;
 -- Signed-out users send no events.

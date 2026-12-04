@@ -343,6 +343,22 @@ void main() {
       expect(requests, hasLength(2));
     });
 
+    testWidgets('a fetch that fails after a change of user fetches again for '
+        'the new user', (tester) async {
+      final first = Completer<http.Response>();
+      respond = () => first.future;
+      await start(tester);
+
+      respond = () => json([campaign('mine')]);
+      await signIn('user-b');
+      await tester.pump();
+      first.completeError(http.ClientException('timed out'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Message mine'), findsOneWidget);
+      expect(requests, hasLength(2));
+    });
+
     test('a client built with accessToken fetches without auth', () async {
       final thirdParty = liveClient(
         accessToken: () async => 'third-party-token',

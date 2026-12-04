@@ -207,21 +207,28 @@ class InAppMessaging {
 
   Future<void> _fetch() async {
     final user = _userOf(_client);
-    final response = await _client
-        .rpc(
-          'iam_campaigns_for',
-          params: {
-            'p_context': {
-              'platform': kIsWeb
-                  ? 'web'
-                  : defaultTargetPlatform.name.toLowerCase(),
-              'app_version': _appVersion,
-              'locale': WidgetsBinding.instance.platformDispatcher.locale
-                  .toLanguageTag(),
+    final Object? response;
+    try {
+      response = await _client
+          .rpc(
+            'iam_campaigns_for',
+            params: {
+              'p_context': {
+                'platform': kIsWeb
+                    ? 'web'
+                    : defaultTargetPlatform.name.toLowerCase(),
+                'app_version': _appVersion,
+                'locale': WidgetsBinding.instance.platformDispatcher.locale
+                    .toLanguageTag(),
+              },
             },
-          },
-        )
-        .timeout(_fetchTimeout);
+          )
+          .timeout(_fetchTimeout);
+    } catch (_) {
+      if (_disposed || _userOf(_client) == user) rethrow;
+      // The new user's fetch shares this call: its failure is not theirs.
+      return _fetch();
+    }
     if (_disposed) return;
     // Signed in or out during the call: these campaigns are someone else's.
     if (_userOf(_client) != user) return _fetch();

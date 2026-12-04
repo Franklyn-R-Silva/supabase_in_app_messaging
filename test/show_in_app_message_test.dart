@@ -212,4 +212,25 @@ void main() {
     await show(tester, messageWith(InAppMessageLayout.modal), builder: builder);
     expect(find.byType(Dialog), findsOneWidget);
   });
+
+  testWidgets('a builder\'s close called after the message is gone is '
+      'ignored', (tester) async {
+    late void Function(InAppMessageButton?) closeLater;
+    await show(
+      tester,
+      messageWith(InAppMessageLayout.banner),
+      builder: (context, message, close) {
+        closeLater = close;
+        return null;
+      },
+    );
+    await tester.tap(find.text('Not now'));
+    await tester.pumpAndSettle();
+    expect((await result)?.text, 'Not now');
+
+    // As an auto-dismiss timer the user beat to it does.
+    closeLater(null);
+    await tester.pumpAndSettle();
+    expect(find.text('home'), findsOneWidget);
+  });
 }

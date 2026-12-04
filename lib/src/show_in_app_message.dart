@@ -79,8 +79,8 @@ class _InAppMessageViewState extends State<_InAppMessageView> {
     final _InAppMessageView(:message, :builder) = widget;
     void close(InAppMessageButton? button) {
       // A second call, or one after another route covered the message, must
-      // not pop the app's own route.
-      if (ModalRoute.of(context)?.isCurrent ?? false) {
+      // not pop the app's own route; one after it left the tree, not throw.
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
         Navigator.of(context).pop(button);
       }
     }

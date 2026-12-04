@@ -116,8 +116,9 @@ class InAppMessaging {
   /// there are any. It never throws: when the device's store cannot be
   /// read, all of this holds in memory until the app closes.
   ///
-  /// [appVersion] is sent to `iam_campaigns_for` with the platform, for
-  /// campaigns that target a minimum app version or some platforms.
+  /// [appVersion] is sent to `iam_campaigns_for` with the platform and the
+  /// locale, for campaigns that target a minimum or maximum app version or
+  /// some platforms.
   ///
   /// Messages are shown on [navigatorKey]'s navigator: pass the same key to
   /// your `MaterialApp`. A url button hands its url to [onUrl], which opens

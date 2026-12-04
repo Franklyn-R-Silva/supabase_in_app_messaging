@@ -18,7 +18,7 @@ runApp(MaterialApp(navigatorKey: navigatorKey, home: const HomePage()));
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `client` | `SupabaseClient` | *required* | The client that calls `iam_campaigns_for`. Its signed-in user decides which campaigns come back. |
-| `appVersion` | `String` | *required* | Sent to the database as `app_version`, for campaigns with a minimum app version. From `package_info_plus` or your build config. |
+| `appVersion` | `String` | *required* | Sent to the database as `app_version`, for campaigns with a minimum or maximum app version. From `package_info_plus` or your build config. |
 | `navigatorKey` | `GlobalKey<NavigatorState>` | *required* | The key your `MaterialApp` uses. Messages are shown on its navigator. |
 | `onUrl` | `ValueChanged<String>?` | `null` | Called with the url of a url button the user tapped. Your app opens it. |
 | `builder` | `InAppMessageBuilder?` | `null` | Replaces the content of any layout, as in `showInAppMessage`. Return null to keep the default for a message. |
@@ -186,9 +186,11 @@ A refused campaign is skipped, and the next one for the event is offered.
 `package:supabase_in_app_messaging/testing.dart` has `FakeInAppMessaging`,
 an `InAppMessaging` whose campaigns are a list in memory. Pass it where your
 app takes an `InAppMessaging`, and a widget test can show a message, tap its
-buttons and check what was recorded, without Supabase:
+buttons and check what was recorded, without Supabase. It does not export the
+main library, so import both:
 
 ```dart
+import 'package:supabase_in_app_messaging/supabase_in_app_messaging.dart';
 import 'package:supabase_in_app_messaging/testing.dart';
 
 testWidgets('a purchase asks for a rating', (tester) async {

@@ -74,16 +74,22 @@ responsive; leave it out on a machine with memory to spare.
 
 ```
 lib/
-  supabase_in_app_messaging.dart    # The public library: exports lib/src
+  supabase_in_app_messaging.dart    # The public library: exports lib/src, except seen.dart
+  testing.dart                      # FakeInAppMessaging, for apps' widget tests
   src/
     in_app_message.dart             # InAppMessage.tryParse: one campaign from the RPC
+    in_app_messaging.dart           # InAppMessaging: fetch, cache, trigger, events, live updates
+    seen.dart                       # The caps and which campaign a trigger shows (not exported)
     show_in_app_message.dart        # showInAppMessage: the banner, modal and card
 test/
   in_app_message_test.dart          # Parsing
+  in_app_messaging_test.dart        # The client, against a fake Supabase
   show_in_app_message_test.dart     # The widgets: layouts, buttons, dismissal, a11y
+  testing_test.dart                 # FakeInAppMessaging
 supabase/
   in_app_messaging.sql              # What apps run on their database: the
-                                    # campaigns table and iam_campaigns_for()
+                                    # tables, functions, stats view and the
+                                    # Realtime signal
   test/
     in_app_messaging_test.sql       # The SQL suite
 tool/
@@ -110,8 +116,9 @@ A bug fix gets a test that fails without the fix.
 - **The audience rules never reach the device.** `iam_campaigns` has RLS on,
   no policies and no privileges for `anon` and `authenticated`, and clients can
   only call `iam_campaigns_for()`, which returns only what the app needs to
-  show a message. A new table or function keeps it that way, and the SQL suite
-  checks it.
+  show a message, and, when signed in, `iam_track()`, which records their own
+  events. A new table or function keeps it that way, and the SQL suite checks
+  it.
 - **A campaign this version cannot show is skipped**, never an error:
   `InAppMessage.tryParse` returns null for it.
 - **`iam_campaigns_for()` is a contract with app versions already installed**:
@@ -123,8 +130,8 @@ A bug fix gets a test that fails without the fix.
 - Messages stay **accessible**: screen readers announce them, larger text
   scrolls instead of overflowing, and back dismisses every layout. The widget
   tests check each of these.
-- The package depends on Flutter alone; a new runtime dependency needs a good
-  reason.
+- The package depends on Flutter, `supabase` and `shared_preferences` alone;
+  a new runtime dependency needs a good reason.
 - All **public** members need `///` documentation comments, in **English**
   (pub.dev scores dartdoc coverage).
 - Match the existing style; `analysis_options.yaml` is the source of truth.

@@ -95,7 +95,9 @@ translations.
 - `active` is true, `starts_at` has passed, and `ends_at` is null or still
   ahead.
 - The audience matches: `everyone` always; `signed_in` when the caller has a
-  session; `users` when the caller's `auth.uid()` is in `user_ids`.
+  session; `users` when the caller's `auth.uid()` is in `user_ids`. A
+  third-party sign-in whose user id is not a uuid (Firebase Auth, Clerk,
+  Auth0) counts as signed out.
 - `platforms` is null, or lists the `platform` the context sends.
 - The signed-in caller has not reached its frequency cap, counting what
   `iam_track` recorded on any device.

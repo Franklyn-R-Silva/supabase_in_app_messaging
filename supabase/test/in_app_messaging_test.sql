@@ -20,8 +20,14 @@ create role service_role nologin bypassrls;
 
 create schema auth;
 grant usage on schema auth to anon, authenticated, service_role;
+-- As Supabase defines them, on the claims PostgREST sets from the JWT.
+create function auth.jwt() returns jsonb language sql stable as $$
+  select coalesce(nullif(current_setting('request.jwt.claim', true), ''),
+                  nullif(current_setting('request.jwt.claims', true), ''))::jsonb
+$$;
 create function auth.uid() returns uuid language sql stable as $$
-  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+  select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
+                  (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
 $$;
 create table auth.users (id uuid primary key);
 insert into auth.users (id) values (md5('alice')::uuid), (md5('bob')::uuid);
@@ -47,7 +53,7 @@ create function test.act_as(p_role text, p_user uuid default null)
 returns void language plpgsql as $$
 begin
   perform set_config('role', p_role, true);
-  perform set_config('request.jwt.claim.sub', coalesce(p_user::text, ''), true);
+  perform set_config('request.jwt.claims', jsonb_build_object('role', p_role, 'sub', p_user)::text, true);
 end
 $$;
 
@@ -155,8 +161,8 @@ declare
   v_all text := 'select, insert, update, delete, truncate, references, trigger';
 begin
   assert (select count(*) from pg_proc
-           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 5,
-         'five functions, no duplicates';
+           where pronamespace = 'public'::regnamespace and proname like 'iam\_%') = 6,
+         'six functions, no duplicates';
   assert (select bool_and(relrowsecurity) from pg_class
            where oid in ('public.iam_campaigns'::regclass, 'public.iam_events'::regclass)),
          'RLS on campaigns and events';
@@ -197,7 +203,7 @@ begin
   assert (select string_agg(proname, ' ' order by proname) from pg_proc
            where pronamespace = 'public'::regnamespace and proname like 'iam\_%'
              and has_function_privilege('service_role', oid, 'execute'))
-         = 'iam_buttons_valid iam_campaigns_for iam_prune_events iam_translations_valid',
+         = 'iam_blank iam_buttons_valid iam_campaigns_for iam_prune_events iam_translations_valid',
          'service_role may call every function but iam_track';
   assert (select 'security_invoker=true' = any (reloptions) from pg_class
            where oid = 'public.iam_campaign_stats'::regclass),
@@ -477,6 +483,12 @@ begin
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title) values ('popup', 'x')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title) values (null, 'x')$q$, '23502');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title) values ('modal', ' ')$q$, '23514');
+  -- Blank as Dart's trim sees it, which the app would drop.
+  foreach v_bad in array array[E'\t\n', chr(11), chr(160), chr(12288) || chr(65279), chr(8192) || chr(8202)] loop
+    perform test.expect_error(
+      format($q$insert into public.iam_campaigns (layout, title) values ('modal', %L)$q$, v_bad), '23514');
+  end loop;
+  assert not public.iam_blank(chr(160) || 'Hi' || chr(9)), 'text inside the spaces is not blank';
 
   foreach v_bad in array array[
     '{}',                                                                   -- not an array
@@ -485,11 +497,13 @@ begin
     '["Open"]',                                                             -- not an object
     '[{"action": "dismiss"}]',                                              -- no text
     '[{"text": "", "action": "dismiss"}]',
+    '[{"text": "\u00a0", "action": "dismiss"}]',
     '[{"text": 1, "action": "dismiss"}]',
     '[{"text": "Open"}]',                                                   -- no action
     '[{"text": "Open", "action": "call"}]',                                 -- unknown action
     '[{"text": "Open", "action": "url"}]',                                  -- url action without url
     '[{"text": "Open", "action": "url", "url": ""}]',
+    '[{"text": "Open", "action": "url", "url": "\t"}]',
     '[{"text": "Open", "action": "url", "url": 5}]',
     '[{"text": "Close", "action": "dismiss", "url": "myapp://x"}]',         -- dismiss with a url
     '[{"text": "Open", "action": "url", "url": "myapp://x", "color": "red"}]' -- unknown key
@@ -507,6 +521,9 @@ begin
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience) values ('modal', 'x', 'admins')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience) values ('modal', 'x', 'users')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience, user_ids) values ('modal', 'x', 'users', '{}')$q$, '23514');
+  -- A null is no user.
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience, user_ids) values ('modal', 'x', 'users', '{NULL}')$q$, '23514');
+  perform test.expect_error(format($q$insert into public.iam_campaigns (layout, title, audience, user_ids) values ('modal', 'x', 'users', array[%L::uuid, null])$q$, md5('alice')), '23514');
   perform test.expect_error(format($q$insert into public.iam_campaigns (layout, title, user_ids) values ('modal', 'x', array[%L::uuid])$q$, md5('alice')), '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, platforms) values ('modal', 'x', '{iOS}')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, platforms) values ('modal', 'x', '{}')$q$, '23514');
@@ -560,6 +577,7 @@ begin
     '{"pt": {"image_url": "https://example.com/pt.png"}}',
     '{"pt": {"title": ""}}',                                        -- blank title
     '{"pt": {"title": " "}}',
+    '{"pt": {"title": "\u3000"}}',
     '{"pt": {"title": null}}',
     '{"pt": {"title": 1}}',
     '{"pt": {"body": null}}',
@@ -567,6 +585,7 @@ begin
     '{"pt": {"buttons": ["Comprar"]}}',                             -- one text for two buttons
     '{"pt": {"buttons": ["Comprar", "Agora não", "Mais"]}}',
     '{"pt": {"buttons": ["Comprar", ""]}}',
+    '{"pt": {"buttons": ["Comprar", "\u00a0"]}}',
     '{"pt": {"buttons": ["Comprar", null]}}',
     '{"pt": {"buttons": ["Comprar", 1]}}',
     '{"pt": {"buttons": [{"text": "Comprar"}, {"text": "Agora não"}]}}',
@@ -637,6 +656,27 @@ begin
   assert test.titles() = array['Everyone', 'Signed in', 'Listed'], 'alice is listed';
   perform test.act_as('authenticated', md5('carol')::uuid);
   assert test.titles() = array['Everyone', 'Signed in', 'Listed'], 'carol is listed';
+  perform test.act_as('postgres');
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== a third-party sign-in whose user id is not a uuid counts as signed out'
+do $$
+declare
+  v_sub text;
+begin
+  insert into public.iam_campaigns (layout, title, active, priority, audience, user_ids) values
+    ('modal', 'Everyone',  true, 3, 'everyone',  null),
+    ('modal', 'Signed in', true, 2, 'signed_in', null),
+    ('modal', 'Listed',    true, 1, 'users',     array[md5('alice')::uuid]);
+
+  -- Firebase Auth, Clerk and Auth0 user ids, on which auth.uid() raises.
+  foreach v_sub in array array['kOg4M9H2oYbX1cQwE3rTz8uVnP52', 'user_2abcDEF', 'auth0|65f1c2d3e4'] loop
+    perform test.act_as('authenticated');
+    perform set_config('request.jwt.claims', jsonb_build_object('role', 'authenticated', 'sub', v_sub)::text, true);
+    assert test.titles() = array['Everyone'], format('%s sees what anon sees', v_sub);
+  end loop;
   perform test.act_as('postgres');
   truncate public.iam_campaigns cascade;
 end
@@ -932,6 +972,36 @@ begin
          'deleting a campaign deletes its events';
   delete from auth.users where id = v_alice;
   assert not exists (select 1 from public.iam_events), 'deleting a user deletes theirs';
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
+\echo '== min_interval lasts the seconds the device gets, in any time zone'
+do $$
+declare
+  v_bob uuid := md5('bob')::uuid;
+  v_daily uuid;
+  v_ages uuid;
+  -- 12 hours ago, when the clocks of the zone below went forward an hour.
+  v_dst timestamp := (now() - interval '12 hours') at time zone 'UTC';
+begin
+  insert into public.iam_campaigns (layout, title, active, priority, min_interval) values
+    ('modal', 'Daily', true, 3, '1 day') returning id into v_daily;
+  insert into public.iam_campaigns (layout, title, active, priority, min_interval) values
+    ('modal', 'Once in ages', true, 2, '10000 years') returning id into v_ages;
+  insert into public.iam_campaigns (layout, title, active, priority) values ('modal', 'Uncapped', true, 1);
+  insert into public.iam_events (campaign_id, user_id, kind, created_at) values
+    (v_daily, v_bob, 'impression', now() - interval '23 hours 30 minutes'),
+    (v_ages, v_bob, 'impression', now() - interval '1 day');
+
+  -- A POSIX zone at UTC+0 that went to UTC+1 at v_dst, so its last calendar day lasted 23 hours.
+  perform set_config('timezone', format('XXX0YYY,%s/%s,%s/0', extract(doy from v_dst)::int - 1,
+                                        to_char(v_dst, 'HH24:MI:SS'), (extract(doy from v_dst)::int + 180) % 365), true);
+  assert now() - (now() - interval '1 day') = interval '23 hours', 'the zone''s last day lasted 23 hours';
+  perform test.act_as('authenticated', v_bob);
+  assert test.titles() = array['Uncapped'],
+         'seen 23.5 hours ago is under 86400 seconds; 10000 years is a long time, not an error';
+  perform test.act_as('postgres');
   truncate public.iam_campaigns cascade;
 end
 $$;

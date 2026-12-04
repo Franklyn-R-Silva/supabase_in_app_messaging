@@ -26,6 +26,18 @@
 -- Campaigns
 -- =============================================================================
 
+-- Whether p_text is empty or only whitespace as Dart's String.trim sees it
+-- (tabs, line breaks, no-break and other Unicode spaces), so that a title or
+-- button the app would drop as blank is rejected on save instead.
+create or replace function public.iam_blank(p_text text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select p_text !~ '[^\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'
+$$;
+
 -- Up to two buttons, in order, each one of:
 --   {"text": "Shop now", "action": "url", "url": "myapp://store"}  hands the url to the app
 --   {"text": "Not now", "action": "dismiss"}                         closes the message
@@ -46,11 +58,11 @@ as $$
        where case
          when jsonb_typeof(b) <> 'object' then true
          else jsonb_typeof(b -> 'text') is distinct from 'string'
-           or btrim(b ->> 'text') = ''
+           or public.iam_blank(b ->> 'text')
            or b - array['text', 'action', 'url'] <> '{}'
            or case b ->> 'action'
                 when 'dismiss' then b ? 'url'
-                when 'url' then jsonb_typeof(b -> 'url') is distinct from 'string' or btrim(b ->> 'url') = ''
+                when 'url' then jsonb_typeof(b -> 'url') is distinct from 'string' or public.iam_blank(b ->> 'url')
                 else true
               end
        end
@@ -84,7 +96,7 @@ as $$
                -- A missing title or body is null here, which is valid.
                else t.value - array['title', 'body', 'buttons'] <> '{}'
                  or jsonb_typeof(t.value -> 'title') <> 'string'
-                 or btrim(t.value ->> 'title') = ''
+                 or public.iam_blank(t.value ->> 'title')
                  or jsonb_typeof(t.value -> 'body') <> 'string'
                  or case
                       when not t.value ? 'buttons' then false
@@ -93,7 +105,7 @@ as $$
                       else jsonb_array_length(t.value -> 'buttons') <> jsonb_array_length(p_buttons)
                         or exists (select 1
                                      from jsonb_array_elements(t.value -> 'buttons') b
-                                    where jsonb_typeof(b) <> 'string' or btrim(b #>> '{}') = '')
+                                    where jsonb_typeof(b) <> 'string' or public.iam_blank(b #>> '{}'))
                     end
              end
     )
@@ -103,7 +115,8 @@ $$;
 create table if not exists public.iam_campaigns (
   id              uuid primary key default gen_random_uuid(),
   layout          text not null check (layout in ('banner', 'modal', 'card')),
-  title           text not null check (btrim(title) <> ''),
+  -- Not blank: iam_campaigns_title_check, below.
+  title           text not null,
   body            text not null default '',
   image_url       text check (image_url ~ '^https?://\S+$'),
   buttons         jsonb not null default '[]' check (public.iam_buttons_valid(buttons)),
@@ -139,6 +152,12 @@ create table if not exists public.iam_campaigns (
 -- Columns added after the first version go here, not in create table, so that
 -- running this file again upgrades a table an earlier version made.
 
+-- Dropped first, so that running this file again replaces the btrim check of
+-- earlier versions, which let a title of only a tab or a no-break space in.
+alter table public.iam_campaigns
+  drop constraint if exists iam_campaigns_title_check,
+  add constraint iam_campaigns_title_check check (not public.iam_blank(title));
+
 -- Null is every version. Exclusive: shown below it, as an update prompt.
 alter table public.iam_campaigns
   add column if not exists max_app_version text check (max_app_version ~ '^\d{1,9}\.\d{1,9}\.\d{1,9}$');
@@ -167,6 +186,12 @@ alter table public.iam_campaigns
   drop constraint if exists iam_campaigns_translations_valid,
   add constraint iam_campaigns_translations_valid
     check (public.iam_translations_valid(translations, buttons));
+
+-- A null in user_ids is no user: '{NULL}' would pass as a users audience
+-- that reaches nobody.
+alter table public.iam_campaigns
+  drop constraint if exists iam_campaigns_user_ids_no_nulls,
+  add constraint iam_campaigns_user_ids_no_nulls check (array_position(user_ids, null) is null);
 
 -- No policies on purpose: only iam_campaigns_for reads this table for apps.
 -- service_role (server code with the secret key) manages it.
@@ -326,6 +351,11 @@ as $$
            'stop_after_click', c.stop_after_click
          ) order by c.priority desc, c.starts_at desc, c.id), '[]')
     from public.iam_campaigns c,
+         -- The caller; null when signed out. A third-party sign-in whose user id
+         -- is not a uuid (Firebase Auth, Clerk, Auth0) counts as signed out:
+         -- auth.uid() raises on it.
+         (select case when auth.jwt() ->> 'sub' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                      then auth.uid() end as id) me,
          -- shortcut: a pre-release or build suffix is ignored (2.10.0-beta counts
          -- as 2.10.0); compare pre-release tags if a campaign ever targets betas.
          -- Null when missing or malformed, which meets no minimum or maximum.
@@ -340,20 +370,24 @@ as $$
                          max(e.created_at) filter (where e.kind = 'impression') as last_impression,
                          coalesce(bool_or(e.kind = 'click'), false) as clicked
                     from public.iam_events e
-                   where e.user_id = auth.uid() and e.campaign_id = c.id) seen
+                   where e.user_id = me.id and e.campaign_id = c.id) seen
    where c.active
      and c.starts_at <= now()
      and (c.ends_at is null or c.ends_at > now())
      and case c.audience
            when 'everyone' then true
-           when 'signed_in' then auth.uid() is not null
-           when 'users' then auth.uid() = any (c.user_ids)
+           when 'signed_in' then me.id is not null
+           when 'users' then me.id = any (c.user_ids)
          end
      and (c.platforms is null or p_context ->> 'platform' = any (c.platforms))
      and (c.min_app_version is null or app.version >= string_to_array(c.min_app_version, '.')::int[])
      and (c.max_app_version is null or app.version < string_to_array(c.max_app_version, '.')::int[])
      and (c.max_impressions is null or seen.impressions < c.max_impressions)
-     and (c.min_interval is null or seen.last_impression is null or seen.last_impression <= now() - c.min_interval)
+     -- In seconds, as min_interval_seconds on the device: now() - min_interval
+     -- counts calendar days of the session's time zone (23 hours on a DST
+     -- day) and raises past 4713 BC.
+     and (c.min_interval is null or seen.last_impression is null
+          or extract(epoch from now() - seen.last_impression) >= extract(epoch from c.min_interval))
      and not (c.stop_after_click and seen.clicked)
 $$;
 
@@ -417,6 +451,7 @@ $install$;
 -- not enough. service_role too: the grants below give back what it needs, so
 -- it has the same in a project with default grants and in one without.
 revoke all on function
+  public.iam_blank(text),
   public.iam_buttons_valid(jsonb),
   public.iam_translations_valid(jsonb, jsonb),
   public.iam_campaigns_for(jsonb),
@@ -424,7 +459,8 @@ revoke all on function
   public.iam_prune_events(interval)
   from public, anon, authenticated, service_role;
 -- The check constraints run these as whoever writes a campaign.
-grant execute on function public.iam_buttons_valid(jsonb), public.iam_translations_valid(jsonb, jsonb)
+grant execute on function
+  public.iam_blank(text), public.iam_buttons_valid(jsonb), public.iam_translations_valid(jsonb, jsonb)
   to service_role;
 grant execute on function public.iam_campaigns_for(jsonb) to anon, authenticated, service_role;
 -- Signed-out users send no events.

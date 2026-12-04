@@ -1,6 +1,6 @@
 # supabase_in_app_messaging
 
-> In-app messaging for Flutter on Supabase. Campaigns live in the `iam_campaigns` Postgres table and the app reads only the ones meant for it through the `iam_campaigns_for` function, then shows one as a banner, modal or card with Flutter widgets that follow the app's `Theme`. Depends on `supabase` (the pure Dart client) and `shared_preferences`. Not on pub.dev yet: 0.1.0 is in progress. Flutter 3.32 or later.
+> In-app messaging for Flutter on Supabase. Campaigns live in the `iam_campaigns` Postgres table and the app reads only the ones meant for it through the `iam_campaigns_for` function, then shows one as a banner, modal or card with Flutter widgets that follow the app's `Theme`. Depends on `supabase` (the pure Dart client) and `shared_preferences`. Flutter 3.32 or later.
 
 Install with `flutter pub add supabase_in_app_messaging` and import `package:supabase_in_app_messaging/supabase_in_app_messaging.dart`. Key facts:
 

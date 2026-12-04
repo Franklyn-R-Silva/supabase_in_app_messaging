@@ -9,6 +9,7 @@
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.32.0-blue" alt="Flutter SDK"></a>
   <a href="https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/Franklyn-R-Silva/supabase_in_app_messaging"><img src="https://api.scorecard.dev/projects/github.com/Franklyn-R-Silva/supabase_in_app_messaging/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://www.bestpractices.dev/projects/17471"><img src="https://www.bestpractices.dev/projects/17471/badge" alt="OpenSSF Best Practices"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
 
@@ -23,10 +24,6 @@ flutter pub add supabase_in_app_messaging
 Firebase In-App Messaging's model — campaigns with an audience, a schedule and
 trigger events — in the database you already run, with no Firebase project
 next to Supabase, and messages drawn by Flutter, not by a native SDK.
-
-> **Not on pub.dev yet.** 0.1.0 is being built in the open; the
-> [plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1)
-> says what is done and what comes next.
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
@@ -273,7 +270,9 @@ function `anon` and `authenticated` can execute, and `iam_track` as one
 **With an AI assistant:** point the agent at
 [`llms.txt`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/llms.txt),
 an index of these pages, so it answers from the current API instead of
-guessing.
+guessing. The docs are also on
+[Context7](https://context7.com/franklyn-r-silva/supabase_in_app_messaging), as
+`/franklyn-r-silva/supabase_in_app_messaging`, for agents that use its MCP server.
 
 ## Coming from Firebase In-App Messaging
 
@@ -363,8 +362,9 @@ messages are plain Flutter widgets.
 
 ## Roadmap
 
-Everything in the [0.1.0 plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1)
-is built; publishing it is the last step. What comes next is tracked in the
+0.1.0 ships everything in the
+[plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1).
+What comes next is tracked in the
 [issues](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues).
 
 ## Contributing

@@ -64,6 +64,9 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
   unique users per campaign and day, in the `iam_campaign_stats` view.
 - **Translated** — a campaign's title, body and buttons per locale; the
   server sends each device only the text for its language.
+- **Live updates** — pause, edit or add a campaign and running apps fetch
+  again within seconds, over a private Realtime channel that carries only an
+  empty signal.
 - **Banner, modal or card** — Flutter widgets that follow your `Theme`, with
   a builder to replace any layout and keep the rest.
 - **Accessible** — announced to screen readers, dismissed by back as well as
@@ -72,9 +75,8 @@ next to Supabase, and messages drawn by Flutter, not by a native SDK.
 - **Locked down** — row level security on with no policies; two functions
   are all a client can call, and invalid campaigns are rejected when you save
   them.
-
-Coming in 0.1.0: live updates and a testing fake —
-see the [roadmap](#roadmap).
+- **Testable** — `FakeInAppMessaging` shows messages from a list in memory
+  and records what was shown and tapped, for widget tests without Supabase.
 
 ## Quick start
 
@@ -124,6 +126,10 @@ shows a campaign when the app fires one of its events:
 ```dart
 messaging.trigger('purchase_done');
 ```
+
+In tests, pass a `FakeInAppMessaging` from
+`package:supabase_in_app_messaging/testing.dart`
+([testing](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md#testing)).
 
 A runnable app that shows all three layouts is in
 [`example/`](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/example/lib/main.dart).
@@ -254,11 +260,11 @@ function `anon` can execute. That is expected: it is the only way in.
 | [Frequency caps](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/frequency-caps.md) | `max_impressions`, `min_interval`, `stop_after_click`, where they are counted, `iam_events` |
 | [Offline](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/offline.md) | What the device caches per project and user, the event queue, an offline launch |
 | [Metrics](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/metrics.md) | `iam_campaign_stats`, `iam_track`'s limits, pruning old events |
-| [The client API](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md) | `initialize`, fetching, triggers, `app_open`, suppressing and vetoing messages |
+| [The client API](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/client-api.md) | `initialize`, fetching, live updates, triggers, `app_open`, suppressing and vetoing messages, testing with `FakeInAppMessaging` |
 | [Campaigns](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/campaigns.md) | Every column, the audience, schedule and priority, buttons, trigger events, translations, what the app receives |
 | [Recipes](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/recipes.md) | An onboarding tip, a rating prompt, a new feature announcement and an update prompt, as SQL and Dart to copy |
 | [Widgets](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/widgets.md) | `tryParse`, `showInAppMessage`, the three layouts, theming, the builder, accessibility |
-| [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md) | What clients can and cannot do, the claimed context, `service_role` |
+| [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md) | What clients can and cannot do, the claimed context, the Realtime signal, `service_role` |
 | [Coming from Firebase In-App Messaging](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/migrating-from-firebase.md) | The API and the console side by side, layouts, caps, targeting, analytics, how to switch |
 
 **With an AI assistant:** point the agent at
@@ -294,9 +300,10 @@ it as it is.
 has not; the audience matches (`signed_in` needs a session); the app version is
 inside `min_app_version` and `max_app_version`; and the app fires one of the
 campaign's `trigger_events` — `app_open` fires by itself; and the user has not
-reached its frequency cap. The client fetches on
-launch and on sign-in or sign-out, so a campaign added while the app runs shows
-after the next launch.
+reached its frequency cap. The client fetches on launch, on sign-in or
+sign-out, when the app is shown again, and within seconds of a change to
+`iam_campaigns` where Realtime is enabled; without Realtime, a campaign added
+while the app runs shows after the next launch or return to the app.
 
 ### Can users read other users' campaigns, or the audience?
 
@@ -352,9 +359,9 @@ messages are plain Flutter widgets.
 
 ## Roadmap
 
-Tracked in the [0.1.0 plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1):
-live updates over Realtime ([#6](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/6))
-and a testing fake ([#12](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/12)).
+Everything in the [0.1.0 plan](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/1)
+is built; publishing it is the last step. What comes next is tracked in the
+[issues](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues).
 
 ## Contributing
 

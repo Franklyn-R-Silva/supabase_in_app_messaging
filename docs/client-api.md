@@ -180,3 +180,51 @@ shouldShow: (message) => !(isPro && message.id == upgradeCampaignId),
 ```
 
 A refused campaign is skipped, and the next one for the event is offered.
+
+## Testing
+
+`package:supabase_in_app_messaging/testing.dart` has `FakeInAppMessaging`,
+an `InAppMessaging` whose campaigns are a list in memory. Pass it where your
+app takes an `InAppMessaging`, and a widget test can show a message, tap its
+buttons and check what was recorded, without Supabase:
+
+```dart
+import 'package:supabase_in_app_messaging/testing.dart';
+
+testWidgets('a purchase asks for a rating', (tester) async {
+  final navigatorKey = GlobalKey<NavigatorState>();
+  final opened = <String>[];
+  final messaging = FakeInAppMessaging(
+    navigatorKey: navigatorKey,
+    onUrl: opened.add,
+    messages: const [
+      InAppMessage(
+        id: 'rate',
+        layout: InAppMessageLayout.modal,
+        title: 'Enjoying it?',
+        buttons: [InAppMessageButton(text: 'Rate', url: 'store://rate')],
+        triggerEvents: ['purchase_done'],
+      ),
+    ],
+  );
+  await tester.pumpWidget(MyApp(messaging: messaging, navigatorKey: navigatorKey));
+
+  messaging.trigger('purchase_done');
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Rate'));
+  await tester.pumpAndSettle();
+
+  expect(opened, ['store://rate']);
+  expect(messaging.events, [
+    (campaignId: 'rate', kind: 'impression'),
+    (campaignId: 'rate', kind: 'click'),
+  ]);
+});
+```
+
+`trigger` picks the campaign with the same rules as the real client: the
+event, the end date, the frequency caps, `messagesSuppressed`, `shouldShow`
+and one message at a time. It shows it with the same `showInAppMessage`,
+`onUrl` and `builder`. Set `messages` to change the campaigns mid-test.
+`fetch` does nothing, and nothing fires by itself: call `trigger('app_open')`
+where the real client would.

@@ -49,8 +49,9 @@ from a server.
 
 ## How events arrive
 
-The client queues each event on the device and sends the queue in one call
-(see [Offline](offline.md#events)):
+The client queues each event on the device and sends the queue in one call,
+as the signed-in user (see [Offline](offline.md#events)). In the SQL editor,
+where nobody is signed in, the same call fails on the null `user_id`:
 
 ```sql
 select iam_track('[

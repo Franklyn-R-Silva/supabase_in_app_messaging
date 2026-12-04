@@ -48,9 +48,14 @@ What the file creates:
 
 | Object | What it is |
 | --- | --- |
-| `iam_campaigns` | One row per campaign: content, buttons, trigger events, schedule, priority and audience. Clients cannot read or write it. |
-| `iam_campaigns_for(p_context)` | The campaigns the caller may see right now, highest priority first. The only object clients can call. |
-| `iam_buttons_valid(buttons)` | The check behind `iam_campaigns.buttons`. |
+| `iam_campaigns` | One row per campaign: content, buttons, trigger events, schedule, priority, audience, caps and translations. Clients cannot read or write it. |
+| `iam_campaigns_for(p_context)` | The campaigns the caller may see right now, highest priority first. Clients, signed in or not, can call it. |
+| `iam_events` | What each signed-in user was shown, tapped and dismissed ([frequency caps](frequency-caps.md#iam_events)). Clients cannot read or write it. |
+| `iam_track(p_events)` | Records a batch of the caller's events. Only signed-in clients can call it. |
+| `iam_campaign_stats` | A view of the events per campaign and day ([metrics](metrics.md)). Clients cannot read it. |
+| `iam_prune_events(p_older_than)` | Deletes old events, for `service_role` and `postgres`. |
+| `iam_buttons_valid(buttons)`, `iam_translations_valid(translations, buttons)` | The checks behind `iam_campaigns.buttons` and `iam_campaigns.translations`. |
+| `iam_notify_changed()`, its trigger, and a policy on `realtime.messages` | The [live updates](client-api.md#live-updates) signal, only where the `realtime` schema exists. |
 
 To upgrade, run the file of the new version again, as a new migration.
 
@@ -86,7 +91,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(
     url: 'https://<project-ref>.supabase.co',
-    anonKey: '<anon-key>',
+    publishableKey: '<publishable-key>',
   );
 
   final navigatorKey = GlobalKey<NavigatorState>();

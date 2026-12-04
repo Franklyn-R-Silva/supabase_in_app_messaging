@@ -86,7 +86,9 @@ clamp on the time and the rate limit.
   `accessToken` counts as signed out.
 - **Between fetches a device counts only its own impressions.** A user who
   saw a campaign on another device in the meantime may see it again here
-  until the next fetch (start, sign-in or `fetch()`) leaves it out.
+  until the next fetch leaves it out (a start, a sign-in, a return to the
+  app, a change to the campaigns or `fetch()`; see
+  [Fetching](client-api.md#fetching)).
 - **Events sent late count late elsewhere.** Offline, the device still caps,
   and its events wait in a queue (the user's newest 100) until the network
   is back. Until then, the user's other devices do not count them.

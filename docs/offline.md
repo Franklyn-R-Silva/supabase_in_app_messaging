@@ -33,9 +33,11 @@ fetches: the previous user's campaigns are never shown to the next one.
 
 ## Images
 
-After each successful fetch, once your navigator is mounted, the client
-warms each campaign's image with Flutter's `precacheImage`, so the message
-shows it at once later, even if the network has dropped since.
+After each successful fetch that ends with your navigator mounted, the
+client warms each campaign's image with Flutter's `precacheImage`, so the
+message shows it at once later, even if the network has dropped since. A
+fetch that ends before the navigator is mounted warms nothing; the image then
+loads when the message shows.
 
 The images are kept **in memory only**, until the app closes. At a cold
 launch offline, a cached message shows without its image: the widgets leave

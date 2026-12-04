@@ -156,9 +156,10 @@ select c.title,
 ```
 
 A conversion is a join with your own tables, such as orders placed after a
-click. Signed-out users send no events, so they are not counted. Metrics
-built in, and retention for `iam_events`, are
-[#7](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/issues/7).
+click. Signed-out users send no events, so they are not counted. The
+`iam_campaign_stats` view sums the events per campaign and day, with the
+click-through rate and unique users, and `iam_prune_events` deletes old ones
+([metrics](metrics.md)).
 
 ## Switching
 
@@ -195,7 +196,7 @@ its core, in your own database:
 | Triggers | Default events, Analytics events, `triggerEvent` | `trigger`, and `app_open` on launch and resume |
 | Targeting | Version, Analytics audiences and user properties, imported segments, country, language, first open, last engagement | Everyone, signed in, or a list of users; platforms; a version range |
 | Frequency | Per device: once by default, or every N days | Per user and per device: N times, an interval, until clicked; none by default |
-| Metrics | Impressions, clicks and conversions in the console | Impressions, clicks and dismissals of signed-in users in `iam_events`, read with SQL |
+| Metrics | Impressions, clicks and conversions in the console | Impressions, clicks and dismissals of signed-in users in `iam_events`, summed per day by `iam_campaign_stats`, read with SQL |
 | A/B tests | Yes, with Firebase A/B Testing | No |
 | Translations | Yes | Title, body and button texts per locale |
 | Depends on | The Google Analytics SDK | `supabase` and `shared_preferences` |

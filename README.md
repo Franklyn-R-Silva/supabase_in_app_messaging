@@ -184,6 +184,8 @@ values
   ('banner', 'Dark mode is here', 'Turn it on in Settings.', 'signed_in',
    '{android}', '2.10.0', '2026-12-01', '2027-01-01', 10, true);
 
+-- What a signed-in Android app on 2.10.0 gets. In the SQL editor nobody is
+-- signed in, so this campaign is left out there.
 select iam_campaigns_for('{"platform": "android", "app_version": "2.10.0"}');
 -- [{"id": "…", "layout": "banner", "title": "Dark mode is here", …}]
 ```
@@ -249,7 +251,8 @@ showInAppMessage(
   list of users as public.
 
 Supabase's Security Advisor flags `iam_campaigns_for` as a security definer
-function `anon` can execute. That is expected: it is the only way in.
+function `anon` and `authenticated` can execute, and `iam_track` as one
+`authenticated` can execute. That is expected: they are the only way in.
 → [Security model](https://github.com/Franklyn-R-Silva/supabase_in_app_messaging/blob/main/docs/security.md)
 
 ## Documentation
@@ -297,9 +300,10 @@ it as it is.
 
 `iam_campaigns_for` returns only what is showable right now. Check, in order:
 `active` is true (it is off by default); `starts_at` has passed and `ends_at`
-has not; the audience matches (`signed_in` needs a session); the app version is
-inside `min_app_version` and `max_app_version`; and the app fires one of the
-campaign's `trigger_events` — `app_open` fires by itself; and the user has not
+has not; the audience matches (`signed_in` needs a session); the platform is
+in `platforms`; the app version is inside `min_app_version` and
+`max_app_version`; and the app fires one of the campaign's `trigger_events` —
+`app_open` fires by itself; and the user has not
 reached its frequency cap. The client fetches on launch, on sign-in or
 sign-out, when the app is shown again, and within seconds of a change to
 `iam_campaigns` where Realtime is enabled; without Realtime, a campaign added
@@ -307,11 +311,11 @@ while the app runs shows after the next launch or return to the app.
 
 ### Can users read other users' campaigns, or the audience?
 
-No. Clients can only call `iam_campaigns_for`, which reads the user from the
-JWT and returns the fields a message needs, never `user_ids`, platforms or
-versions. They can claim any platform or app version, which reveals the
-campaigns targeted at it — so never put anything private in a campaign that is
-not for a list of users.
+No. The only campaigns clients get are what `iam_campaigns_for` returns: it
+reads the user from the JWT and returns the fields a message needs, never
+`user_ids`, platforms or versions. They can claim any platform or app version,
+which reveals the campaigns targeted at it — so never put anything private in a
+campaign that is not for a list of users.
 
 ### Can I use my own design?
 

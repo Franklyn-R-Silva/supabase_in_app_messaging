@@ -32,11 +32,12 @@ Nothing else.
 
 `iam_campaigns_for` is a `security definer` function: it runs as its owner so
 it can read the table the caller cannot. Supabase's Security Advisor flags it
-as a security definer function that `anon` can execute. That is expected: it
-is the only way in, its only input is the context, and it returns only the
-fields a message needs. It runs with an empty `search_path`, so objects a
-caller creates cannot stand in for the ones it reads. `iam_track` works the
-same way to write `iam_events`, for `authenticated` only. The trigger function
+as a security definer function that `anon` and `authenticated` can execute.
+That is expected: it is the only way in, its only input is the context, and it
+returns only the fields a message needs. It runs with an empty `search_path`,
+so objects a caller creates cannot stand in for the ones it reads.
+`iam_track` works the same way to write `iam_events`, for `authenticated`
+only, and the Advisor flags it for `authenticated` the same way. The trigger function
 that sends the signal, `iam_notify_changed`, is `security definer` too, so a
 change by any writer sends it, and nobody may call it.
 

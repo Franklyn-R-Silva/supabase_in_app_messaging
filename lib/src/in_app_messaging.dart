@@ -311,7 +311,7 @@ class InAppMessaging {
   void _authChanged() {
     final user = _userOf(_client);
     // A token refresh, or an event replayed to a new listener.
-    if (user == _user) return;
+    if (_disposed || user == _user) return;
     _user = user;
     _messages = _cachedFor(user);
     _fetchInBackground();
@@ -349,6 +349,8 @@ class InAppMessaging {
   void trigger(String event) {
     final context = _navigatorKey.currentContext;
     if (context == null || _showing || messagesSuppressed) return;
+    // The app's own auth listener can run before this client's.
+    _authChanged();
     final user = _userOf(_client);
     final message = firstToShow(
       _messages,

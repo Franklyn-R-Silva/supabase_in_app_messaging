@@ -359,6 +359,27 @@ void main() {
       expect(requests, hasLength(2));
     });
 
+    testWidgets('a trigger before the client hears of a change of user never '
+        'shows the last user\'s campaigns', (tester) async {
+      respond = () => json([
+        campaign('anon', events: ['promo']),
+      ]);
+      // The app's own listener, which hears of the sign-in first.
+      InAppMessaging? messaging;
+      final appListener = client.auth.onAuthStateChange.listen((state) {
+        if (state.session?.user.id == 'user-b') messaging?.trigger('promo');
+      });
+      addTearDown(appListener.cancel);
+      messaging = await start(tester);
+
+      respond = () => throw http.ClientException('offline');
+      await signIn('user-b');
+      await tester.pumpAndSettle();
+
+      expect(message, findsNothing);
+      expect(await stored(keyOf('seen', 'user-b')), isNull);
+    });
+
     test('a client built with accessToken fetches without auth', () async {
       final thirdParty = liveClient(
         accessToken: () async => 'third-party-token',

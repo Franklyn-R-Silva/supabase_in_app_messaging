@@ -1075,6 +1075,28 @@ void main() {
       });
     });
 
+    test('a signal whose wait ends during an older fetch fetches again '
+        'after it', () {
+      final on = liveClient();
+      fakeAsync((async) {
+        final messaging = startLive(async, on);
+        final slow = Completer<http.Response>();
+        respond = () => slow.future;
+        unawaited(messaging.fetch());
+        async.flushMicrotasks();
+        expect(requests, hasLength(1));
+
+        socket!.signal();
+        async.elapse(wait);
+        expect(requests, hasLength(1), reason: 'it waits for that fetch');
+        respond = () => json([]);
+        slow.complete(json([]));
+        async.flushMicrotasks();
+        expect(requests, hasLength(2), reason: 'it may predate the change');
+        messaging.dispose();
+      });
+    });
+
     test('a join after the channel was down fetches', () {
       final on = liveClient(failJoins: 1);
       fakeAsync((async) {

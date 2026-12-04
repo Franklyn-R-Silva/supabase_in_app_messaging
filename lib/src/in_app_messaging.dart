@@ -306,7 +306,18 @@ class InAppMessaging {
       Duration(milliseconds: 1000 + _random.nextInt(4000)),
       () {
         _debounce = null;
-        _fetchInBackground();
+        // A fetch still in flight may have read the campaigns before the
+        // change: fetch again after it.
+        final inFlight = _inFlight;
+        if (inFlight == null) {
+          _fetchInBackground();
+        } else {
+          unawaited(
+            inFlight.then((_) {}, onError: (Object _) {}).then((_) {
+              if (!_disposed) _fetchInBackground();
+            }),
+          );
+        }
       },
     );
   }

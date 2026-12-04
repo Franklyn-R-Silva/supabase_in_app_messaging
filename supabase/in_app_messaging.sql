@@ -358,7 +358,11 @@ as $$
      and (c.min_app_version is null or app.version >= string_to_array(c.min_app_version, '.')::int[])
      and (c.max_app_version is null or app.version < string_to_array(c.max_app_version, '.')::int[])
      and (c.max_impressions is null or seen.impressions < c.max_impressions)
-     and (c.min_interval is null or seen.last_impression is null or seen.last_impression <= now() - c.min_interval)
+     -- In seconds, as min_interval_seconds on the device: now() - min_interval
+     -- counts calendar days of the session's time zone (23 hours on a DST
+     -- day) and raises past 4713 BC.
+     and (c.min_interval is null or seen.last_impression is null
+          or extract(epoch from now() - seen.last_impression) >= extract(epoch from c.min_interval))
      and not (c.stop_after_click and seen.clicked)
 $$;
 

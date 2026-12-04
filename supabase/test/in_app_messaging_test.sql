@@ -963,6 +963,36 @@ begin
 end
 $$;
 
+\echo '== min_interval lasts the seconds the device gets, in any time zone'
+do $$
+declare
+  v_bob uuid := md5('bob')::uuid;
+  v_daily uuid;
+  v_ages uuid;
+  -- 12 hours ago, when the clocks of the zone below went forward an hour.
+  v_dst timestamp := (now() - interval '12 hours') at time zone 'UTC';
+begin
+  insert into public.iam_campaigns (layout, title, active, priority, min_interval) values
+    ('modal', 'Daily', true, 3, '1 day') returning id into v_daily;
+  insert into public.iam_campaigns (layout, title, active, priority, min_interval) values
+    ('modal', 'Once in ages', true, 2, '10000 years') returning id into v_ages;
+  insert into public.iam_campaigns (layout, title, active, priority) values ('modal', 'Uncapped', true, 1);
+  insert into public.iam_events (campaign_id, user_id, kind, created_at) values
+    (v_daily, v_bob, 'impression', now() - interval '23 hours 30 minutes'),
+    (v_ages, v_bob, 'impression', now() - interval '1 day');
+
+  -- A POSIX zone at UTC+0 that went to UTC+1 at v_dst, so its last calendar day lasted 23 hours.
+  perform set_config('timezone', format('XXX0YYY,%s/%s,%s/0', extract(doy from v_dst)::int - 1,
+                                        to_char(v_dst, 'HH24:MI:SS'), (extract(doy from v_dst)::int + 180) % 365), true);
+  assert now() - (now() - interval '1 day') = interval '23 hours', 'the zone''s last day lasted 23 hours';
+  perform test.act_as('authenticated', v_bob);
+  assert test.titles() = array['Uncapped'],
+         'seen 23.5 hours ago is under 86400 seconds; 10000 years is a long time, not an error';
+  perform test.act_as('postgres');
+  truncate public.iam_campaigns cascade;
+end
+$$;
+
 -- =============================================================================
 -- Live updates
 -- =============================================================================

@@ -81,7 +81,9 @@ class InAppMessage {
           ? maxImpressions
           : null,
       minInterval: minInterval is num && minInterval.isFinite && minInterval > 0
-          ? Duration(microseconds: (minInterval * 1e6).round())
+          // Clamped below the largest int: round() throws on an infinite
+          // product.
+          ? Duration(microseconds: (minInterval * 1e6).clamp(0, 9e18).round())
           : null,
       stopAfterClick: json['stop_after_click'] == true,
     );

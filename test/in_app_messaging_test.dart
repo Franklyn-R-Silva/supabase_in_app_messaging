@@ -485,6 +485,22 @@ void main() {
       expect(find.text('Message b'), findsOneWidget);
     });
 
+    testWidgets('a message whose navigator went away does not hold back the '
+        'next', (tester) async {
+      respond = () => json([campaign('a')]);
+      final messaging = await start(tester);
+      expect(message, findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigatorKey, home: const Text('home')),
+      );
+      messaging.trigger('app_open');
+      await tester.pumpAndSettle();
+
+      expect(message, findsOneWidget);
+    });
+
     testWidgets('shows nothing while messages are suppressed', (tester) async {
       respond = () => json([
         campaign('a', events: ['promo']),

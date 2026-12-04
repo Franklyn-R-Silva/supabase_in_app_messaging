@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // material_ui needs Flutter 3.47; material.dart stays while the floor is 3.32.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -20,8 +22,8 @@ typedef InAppMessageBuilder =
 ///
 /// Completes with the button the user tapped, or with null when the message
 /// was dismissed without one: swiped away (banner and card), the back button,
-/// or a tap outside it. Any button closes the message; a button with a url
-/// then hands it to [onUrl], which opens it.
+/// a tap outside it, or its navigator going away. Any button closes the
+/// message; a button with a url then hands it to [onUrl], which opens it.
 ///
 /// The defaults follow `Theme.of(context)`. [builder] replaces the content of
 /// any layout; the position, safe area, maximum width, dismissal and the
@@ -32,29 +34,49 @@ Future<InAppMessageButton?> showInAppMessage(
   ValueChanged<String>? onUrl,
   InAppMessageBuilder? builder,
 }) async {
-  final button = await showGeneralDialog<InAppMessageButton>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    // A banner keeps the screen under it as it is.
-    barrierColor: message.layout == InAppMessageLayout.banner
-        ? Colors.transparent
-        : Theme.of(context).dialogTheme.barrierColor ?? Colors.black54,
-    pageBuilder: (_, _, _) => _InAppMessageView(message, builder),
-  );
+  // A navigator disposed with the message on it never completes its route:
+  // null then, or the caller waits forever.
+  final gone = Completer<InAppMessageButton?>();
+  final button = await Future.any([
+    showGeneralDialog<InAppMessageButton>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      // A banner keeps the screen under it as it is.
+      barrierColor: message.layout == InAppMessageLayout.banner
+          ? Colors.transparent
+          : Theme.of(context).dialogTheme.barrierColor ?? Colors.black54,
+      pageBuilder: (_, _, _) => _InAppMessageView(message, builder, gone),
+    ),
+    gone.future,
+  ]);
   final url = button?.url;
   if (url != null) onUrl?.call(url);
   return button;
 }
 
-class _InAppMessageView extends StatelessWidget {
-  const _InAppMessageView(this.message, this.builder);
+class _InAppMessageView extends StatefulWidget {
+  const _InAppMessageView(this.message, this.builder, this.gone);
 
   final InAppMessage message;
   final InAppMessageBuilder? builder;
+  // Completed with null when the message leaves the tree.
+  final Completer<InAppMessageButton?> gone;
+
+  @override
+  State<_InAppMessageView> createState() => _InAppMessageViewState();
+}
+
+class _InAppMessageViewState extends State<_InAppMessageView> {
+  @override
+  void dispose() {
+    if (!widget.gone.isCompleted) widget.gone.complete();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final _InAppMessageView(:message, :builder) = widget;
     void close(InAppMessageButton? button) {
       // A second call, or one after another route covered the message, must
       // not pop the app's own route.

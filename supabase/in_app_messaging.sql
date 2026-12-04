@@ -168,6 +168,12 @@ alter table public.iam_campaigns
   add constraint iam_campaigns_translations_valid
     check (public.iam_translations_valid(translations, buttons));
 
+-- A null in user_ids is no user: '{NULL}' would pass as a users audience
+-- that reaches nobody.
+alter table public.iam_campaigns
+  drop constraint if exists iam_campaigns_user_ids_no_nulls,
+  add constraint iam_campaigns_user_ids_no_nulls check (array_position(user_ids, null) is null);
+
 -- No policies on purpose: only iam_campaigns_for reads this table for apps.
 -- service_role (server code with the secret key) manages it.
 alter table public.iam_campaigns enable row level security;

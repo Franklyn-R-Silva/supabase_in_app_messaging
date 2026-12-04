@@ -513,6 +513,9 @@ begin
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience) values ('modal', 'x', 'admins')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience) values ('modal', 'x', 'users')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience, user_ids) values ('modal', 'x', 'users', '{}')$q$, '23514');
+  -- A null is no user.
+  perform test.expect_error($q$insert into public.iam_campaigns (layout, title, audience, user_ids) values ('modal', 'x', 'users', '{NULL}')$q$, '23514');
+  perform test.expect_error(format($q$insert into public.iam_campaigns (layout, title, audience, user_ids) values ('modal', 'x', 'users', array[%L::uuid, null])$q$, md5('alice')), '23514');
   perform test.expect_error(format($q$insert into public.iam_campaigns (layout, title, user_ids) values ('modal', 'x', array[%L::uuid])$q$, md5('alice')), '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, platforms) values ('modal', 'x', '{iOS}')$q$, '23514');
   perform test.expect_error($q$insert into public.iam_campaigns (layout, title, platforms) values ('modal', 'x', '{}')$q$, '23514');

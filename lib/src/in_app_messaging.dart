@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase/supabase.dart';
 
 import 'in_app_message.dart';
+import 'seen.dart';
 import 'show_in_app_message.dart';
 
 /// Fetches the campaigns meant for the signed-in user from
@@ -88,7 +89,7 @@ class InAppMessaging {
   // event queue then hold until the app closes.
   final SharedPreferences? _prefs;
   // What this device saw, per storage key (project and user), per campaign.
-  final _seen = <String, Map<String, _Seen>>{};
+  final _seen = <String, Map<String, Seen>>{};
   // The events not sent yet, oldest first, per storage key.
   final _queues = <String, List<Object?>>{};
   late final AppLifecycleListener _lifecycle;
@@ -340,18 +341,14 @@ class InAppMessaging {
   void trigger(String event) {
     final context = _navigatorKey.currentContext;
     if (context == null || _showing || messagesSuppressed) return;
-    final now = DateTime.now();
     final user = _userOf(_client);
-    final seen = _seenBy(user);
-    final message = _messages
-        .where(
-          (m) =>
-              m.triggerEvents.contains(event) &&
-              (m.endsAt?.isAfter(now) ?? true) &&
-              !(seen[m.id]?.caps(m, now) ?? false) &&
-              (_shouldShow?.call(m) ?? true),
-        )
-        .firstOrNull;
+    final message = firstToShow(
+      _messages,
+      event,
+      DateTime.now(),
+      _seenBy(user),
+      _shouldShow,
+    );
     if (message == null) return;
     _showing = true;
     _record(user, message.id, 'impression');
@@ -392,12 +389,12 @@ class InAppMessaging {
     }
   }
 
-  Map<String, _Seen> _seenBy(String? user) {
+  Map<String, Seen> _seenBy(String? user) {
     final key = _keyFor('seen', user);
     return _seen[key] ??= {
       if (_read(key) case final Map<String, Object?> json)
         for (final MapEntry(:key, :value) in json.entries)
-          key: ?_Seen.fromJson(value),
+          key: ?Seen.fromJson(value),
     };
   }
 
@@ -413,17 +410,7 @@ class InAppMessaging {
   // at their next sign-in.
   void _record(String? user, String campaignId, String kind) {
     final seen = _seenBy(user);
-    final before = seen[campaignId];
-    if (kind == 'impression') {
-      seen[campaignId] = _Seen(
-        (before?.impressions ?? 0) + 1,
-        DateTime.now(),
-        before?.clicked ?? false,
-      );
-    } else if (kind == 'click') {
-      before?.clicked = true;
-    }
-    if (kind != 'dismiss') {
+    if (countSeen(seen, campaignId, kind, DateTime.now())) {
       // shortcut: the counts of campaigns that ended are never removed;
       // prune them if apps run thousands of campaigns.
       unawaited(
@@ -485,42 +472,5 @@ class InAppMessaging {
     _lifecycle.dispose();
     unawaited(_auth?.cancel());
     unawaited(_client.removeChannel(_channel));
-  }
-}
-
-// What this device saw of one campaign, for its frequency cap.
-class _Seen {
-  _Seen(this.impressions, this.last, this.clicked);
-
-  static _Seen? fromJson(Object? json) => switch (json) {
-    {
-      'impressions': final int impressions,
-      'last': final int last,
-      'clicked': final bool clicked,
-    } =>
-      _Seen(impressions, DateTime.fromMillisecondsSinceEpoch(last), clicked),
-    _ => null,
-  };
-
-  final int impressions;
-  // When the last impression was.
-  final DateTime last;
-  // Whether a url button was tapped.
-  bool clicked;
-
-  Map<String, Object?> toJson() => {
-    'impressions': impressions,
-    'last': last.millisecondsSinceEpoch,
-    'clicked': clicked,
-  };
-
-  // Whether [message] has reached its cap. A clock set back counts as time
-  // passed, so it cannot hide a message until the clock catches up.
-  bool caps(InAppMessage message, DateTime now) {
-    final max = message.maxImpressions;
-    final interval = message.minInterval;
-    return (max != null && impressions >= max) ||
-        (interval != null && now.difference(last).abs() < interval) ||
-        (message.stopAfterClick && clicked);
   }
 }

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "supabase_in_app_messaging",
+  "description": "Firebase-style In-App Messaging for Flutter on Supabase: campaigns in a Postgres table, picked per user on the server and shown as a banner, modal or card on app events, with frequency caps, an offline cache, metrics, translations and live updates over Realtime.",
+  "folders": ["docs", "example", "lib", "supabase"],
+  "excludeFolders": ["supabase/test"],
+  "excludeFiles": ["CHANGELOG.md"],
+  "rules": [
+    "Run supabase/in_app_messaging.sql once, in the SQL editor or as a migration, before using the client; run it again after upgrading the package.",
+    "Call InAppMessaging.initialize once at startup with the Supabase client, the app version, the navigator key that MaterialApp uses and an onUrl callback. It fetches in the background and fires app_open by itself.",
+    "Campaigns are rows in iam_campaigns, edited in Supabase Studio or with service_role. A new campaign has active set to false. Clients cannot read the tables: they only call iam_campaigns_for and iam_track.",
+    "Call trigger with an event name to show the highest priority campaign whose trigger_events contain it. Caps per campaign are max_impressions, min_interval and stop_after_click; there are none by default.",
+    "The audience everyone, signed_in or users reads the request JWT. platforms, min_app_version and max_app_version are claimed by the client, so they target and do not protect.",
+    "In tests, use FakeInAppMessaging from package:supabase_in_app_messaging/testing.dart instead of a Supabase client."
+  ]
+}

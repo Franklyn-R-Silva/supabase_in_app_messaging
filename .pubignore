@@ -29,6 +29,9 @@ screenshots/banner.png
 # README it points to.
 llms.txt
 
+# Context7's indexing config for this repo.
+context7.json
+
 # The SQL tests and the script that runs them are for working on this repo.
 # supabase/in_app_messaging.sql is NOT listed: apps run it on their database.
 /tool/

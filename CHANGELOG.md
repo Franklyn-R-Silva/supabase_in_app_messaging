@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Events: a call to `iam_track` that gets no answer gives up after 30 seconds, as a fetch does, and keeps the queue for the next send; before, it held back every later send until the app restarted (#62).
+- `trigger` during a build, as from a screen's `initState`, shows the message once that frame is done, as `showInAppMessage` now does, instead of asserting "setState() or markNeedsBuild() called during build", which failed the widget tests of that screen, also with `FakeInAppMessaging` (#63).
 
 ## 0.1.0
 

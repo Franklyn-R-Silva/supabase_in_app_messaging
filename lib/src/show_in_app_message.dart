@@ -3,6 +3,7 @@ import 'dart:async';
 // material_ui needs Flutter 3.47; material.dart stays while the floor is 3.32.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'in_app_message.dart';
 
@@ -18,7 +19,8 @@ typedef InAppMessageBuilder =
     );
 
 /// Shows [message] over the current screen: a banner at the top, a modal
-/// dialog in the middle, or a card at the bottom.
+/// dialog in the middle, or a card at the bottom. Called during a build, as
+/// from `initState`, it shows it once that frame is done.
 ///
 /// Completes with the button the user tapped, or with null when the message
 /// was dismissed without one: swiped away (banner and card), the back button,
@@ -34,6 +36,13 @@ Future<InAppMessageButton?> showInAppMessage(
   ValueChanged<String>? onUrl,
   InAppMessageBuilder? builder,
 }) async {
+  // A push during a build (a trigger from initState) asserts: wait for the
+  // frame to end.
+  if (SchedulerBinding.instance.schedulerPhase ==
+      SchedulerPhase.persistentCallbacks) {
+    await SchedulerBinding.instance.endOfFrame;
+    if (!context.mounted) return null;
+  }
   // A navigator disposed with the message on it never completes its route:
   // null then, or the caller waits forever.
   final gone = Completer<InAppMessageButton?>();

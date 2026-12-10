@@ -60,9 +60,9 @@ the device, with the time it happened. The queue goes to the server in one
 - when the app is shown again after being hidden.
 
 One send runs at a time; events that arrive during it go in the next call. A
-send that fails keeps the queue for the next one. The queue is per user: the
-events of a user who signed out wait for their next sign-in, and are never
-sent as someone else.
+send that fails, or gets no answer within 30 seconds, keeps the queue for the
+next one. The queue is per user: the events of a user who signed out wait for
+their next sign-in, and are never sent as someone else.
 
 The queue holds each user's newest 100 events; past that, the oldest are
 dropped. The server keeps the time each event happened, within the last 7

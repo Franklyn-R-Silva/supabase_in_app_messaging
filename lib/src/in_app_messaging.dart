@@ -75,7 +75,9 @@ class InAppMessaging {
         });
   }
 
-  static const _fetchTimeout = Duration(seconds: 30);
+  // For fetches and sends: a request on a connection a network change left
+  // half open may never get an answer.
+  static const _timeout = Duration(seconds: 30);
   // The most events kept for one user; the oldest go first.
   static const _maxQueued = 100;
 
@@ -226,7 +228,7 @@ class InAppMessaging {
               },
             },
           )
-          .timeout(_fetchTimeout);
+          .timeout(_timeout);
     } catch (_) {
       if (_disposed || _userOf(_client) == user) rethrow;
       // The new user's fetch shares this call: its failure is not theirs.
@@ -351,7 +353,8 @@ class InAppMessaging {
   /// other way of closing), with the time it happened, in a queue on the
   /// device, and sends the queue to `iam_track` in one call: after a
   /// fetch, after each event and when the app is shown again. A send that
-  /// fails keeps the queue; it holds that user's newest 100 events.
+  /// fails, or gets no answer within 30 seconds, keeps the queue; it holds
+  /// that user's newest 100 events.
   ///
   /// `app_open` is triggered for you after the first fetch (once the
   /// navigator is mounted, if the fetch ends first) and each time the app is
@@ -476,7 +479,9 @@ class InAppMessaging {
         if (queue.isEmpty) return;
         final batch = List.of(queue);
         try {
-          await _client.rpc('iam_track', params: {'p_events': batch});
+          await _client
+              .rpc('iam_track', params: {'p_events': batch})
+              .timeout(_timeout);
         } catch (_) {
           // Kept for the next flush; the caps on this device still hold.
           return;

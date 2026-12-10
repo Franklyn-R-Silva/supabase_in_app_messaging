@@ -501,6 +501,29 @@ void main() {
       expect(message, findsOneWidget);
     });
 
+    testWidgets('a trigger during a build, as from initState, shows the '
+        'message once the frame is done', (tester) async {
+      respond = () => json([
+        campaign('a', events: ['page_shown']),
+      ]);
+      final messaging = await start(tester);
+
+      unawaited(
+        navigatorKey.currentState!.push(
+          MaterialPageRoute<void>(
+            // Runs during the build, as a page's initState does.
+            builder: (_) {
+              messaging.trigger('page_shown');
+              return const Text('page');
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Message a'), findsOneWidget);
+    });
+
     testWidgets('shows nothing while messages are suppressed', (tester) async {
       respond = () => json([
         campaign('a', events: ['promo']),
@@ -1001,6 +1024,26 @@ void main() {
           'p_events': [event('a', 'dismiss')],
         },
       ]);
+      expect(await stored(keyOf('events', 'user-a')), isEmpty);
+    });
+
+    testWidgets('a send that gets no answer gives up after 30 seconds and '
+        'the next one carries the queue', (tester) async {
+      respondTrack = () => Completer<http.Response>().future;
+      await signIn('user-a');
+      respond = () => json([campaign('a')]);
+      final messaging = await start(tester);
+      await close(tester);
+      expect(tracked, hasLength(1));
+
+      await tester.pump(const Duration(seconds: 30));
+      respondTrack = () => ok;
+      await messaging.fetch();
+      await tester.pumpAndSettle();
+
+      expect(tracked.last, {
+        'p_events': [event('a', 'impression'), event('a', 'dismiss')],
+      });
       expect(await stored(keyOf('events', 'user-a')), isEmpty);
     });
   });

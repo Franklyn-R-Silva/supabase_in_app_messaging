@@ -1082,8 +1082,8 @@ declare
 begin
   assert (select count(*) from pg_trigger where tgname = 'iam_campaigns_changed') = 1,
          'one trigger, however often the script runs';
-  assert (select count(*) from pg_policies where schemaname = 'realtime' and tablename = 'messages') = 1,
-         'one policy on realtime.messages, however often the script runs';
+  assert (select count(*) from pg_policies where schemaname = 'realtime' and tablename = 'messages') = 2,
+         'two policies on realtime.messages, however often the script runs';
   assert (select prosecdef and 'search_path=""' = any (proconfig) from pg_proc
            where oid = 'public.iam_notify_changed()'::regprocedure),
          'the trigger function is security definer with an empty search_path';
@@ -1144,6 +1144,27 @@ begin
                                  values ('in_app_messaging', 'broadcast', '{}', 'changed', true)$q$, '42501');
     perform test.act_as('postgres');
   end loop;
+end
+$$;
+
+\echo '== a project that lets clients send on its own topics still keeps them off in_app_messaging'
+do $$
+declare
+  v_role text;
+begin
+  -- As in Supabase's Realtime guide: clients may send on any topic.
+  create policy "app: clients send" on realtime.messages for insert to anon, authenticated with check (true);
+  foreach v_role in array array['anon', 'authenticated'] loop
+    perform test.act_as(v_role);
+    perform set_config('realtime.topic', 'room:1', true);
+    insert into realtime.messages (topic, extension, payload, event, private)
+      values ('room:1', 'broadcast', '{}', 'chat', true);
+    perform set_config('realtime.topic', 'in_app_messaging', true);
+    perform test.expect_error($q$insert into realtime.messages (topic, extension, payload, event, private)
+                                 values ('in_app_messaging', 'broadcast', '{}', 'changed', true)$q$, '42501');
+    perform test.act_as('postgres');
+  end loop;
+  drop policy "app: clients send" on realtime.messages;
 end
 $$;
 

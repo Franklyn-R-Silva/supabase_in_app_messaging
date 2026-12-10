@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Live updates: a restrictive policy on `realtime.messages` keeps `anon` and `authenticated` from sending on the `in_app_messaging` topic, even in a project whose own policies let clients send on any topic, as Supabase's Realtime guide sets up; before, any signed-in user there could send the "changed" signal and make every running app fetch. Run `supabase/in_app_messaging.sql` again to apply it (#61).
+
 ## 0.1.0
 
 The first release: Firebase-style in-app messaging for Flutter, with the campaigns in your Supabase Postgres.

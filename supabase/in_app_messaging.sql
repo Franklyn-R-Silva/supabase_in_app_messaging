@@ -434,11 +434,18 @@ begin
     for each statement execute function public.iam_notify_changed();
 
   -- Realtime Authorization: a private channel joins only if a policy lets
-  -- the role select on its topic. No insert policy, so clients cannot send.
+  -- the role select on its topic.
   drop policy if exists "in_app_messaging: clients receive changes" on realtime.messages;
   create policy "in_app_messaging: clients receive changes"
     on realtime.messages for select to anon, authenticated
     using ((select realtime.topic()) = 'in_app_messaging' and realtime.messages.extension = 'broadcast');
+  -- And sends only if one lets it insert. Restrictive, so that a policy of
+  -- the app's own that lets clients send on any topic does not cover this one.
+  drop policy if exists "in_app_messaging: clients cannot send" on realtime.messages;
+  create policy "in_app_messaging: clients cannot send"
+    on realtime.messages as restrictive for insert to anon, authenticated
+    with check ((select realtime.topic()) is distinct from 'in_app_messaging'
+                and realtime.messages.topic is distinct from 'in_app_messaging');
 end
 $install$;
 

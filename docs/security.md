@@ -24,8 +24,9 @@ What clients can and cannot do, with the anon or authenticated key:
 - **They can receive the "changed" signal and cannot send it.** For
   [live updates](client-api.md#live-updates), a Realtime policy on
   `realtime.messages` lets `anon` and `authenticated` listen on the private
-  `in_app_messaging` topic, and there is no policy to send on it, so no one
-  can fake the signal and make every app fetch at once. It is empty: no
+  `in_app_messaging` topic, and a restrictive one keeps them from sending
+  on it, even where a policy of your own lets them send on other topics, so
+  no one can fake the signal and make every app fetch at once. It is empty: no
   campaign travels over the socket.
 
 Nothing else.

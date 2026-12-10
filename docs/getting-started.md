@@ -55,7 +55,7 @@ What the file creates:
 | `iam_campaign_stats` | A view of the events per campaign and day ([metrics](metrics.md)). Clients cannot read it. |
 | `iam_prune_events(p_older_than)` | Deletes old events, for `service_role` and `postgres`. |
 | `iam_blank(text)`, `iam_buttons_valid(buttons)`, `iam_translations_valid(translations, buttons)` | The checks behind `iam_campaigns.title`, `iam_campaigns.buttons` and `iam_campaigns.translations`. |
-| `iam_notify_changed()`, its trigger, and a policy on `realtime.messages` | The [live updates](client-api.md#live-updates) signal, only where the `realtime` schema exists. |
+| `iam_notify_changed()`, its trigger, and two policies on `realtime.messages` | The [live updates](client-api.md#live-updates) signal, only where the `realtime` schema exists. |
 
 To upgrade, run the file of the new version again, as a new migration.
 

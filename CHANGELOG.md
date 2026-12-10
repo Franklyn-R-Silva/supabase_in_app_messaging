@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+### Security
+
+- Live updates: a restrictive policy on `realtime.messages` keeps `anon` and `authenticated` from sending on the `in_app_messaging` topic, even in a project whose own policies let clients send on any topic, as Supabase's Realtime guide sets up; before, any signed-in user there could send the "changed" signal and make every running app fetch. Run `supabase/in_app_messaging.sql` again to apply it (#61).
+
+### Fixes
 
 - Events: a call to `iam_track` that gets no answer gives up after 30 seconds, as a fetch does, and keeps the queue for the next send; before, it held back every later send until the app restarted (#62).
 - `trigger` during a build, as from a screen's `initState`, shows the message once that frame is done, as `showInAppMessage` now does, instead of asserting "setState() or markNeedsBuild() called during build", which failed the widget tests of that screen, also with `FakeInAppMessaging` (#63).
-- Live updates: a restrictive policy on `realtime.messages` keeps `anon` and `authenticated` from sending on the `in_app_messaging` topic, even in a project whose own policies let clients send on any topic, as Supabase's Realtime guide sets up; before, any signed-in user there could send the "changed" signal and make every running app fetch. Run `supabase/in_app_messaging.sql` again to apply it (#61).
 
 ## 0.1.0
 

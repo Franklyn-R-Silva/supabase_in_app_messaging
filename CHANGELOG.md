@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Events: a call to `iam_track` that gets no answer gives up after 30 seconds, as a fetch does, and keeps the queue for the next send; before, it held back every later send until the app restarted (#62).
+
 ## 0.1.0
 
 The first release: Firebase-style in-app messaging for Flutter, with the campaigns in your Supabase Postgres.

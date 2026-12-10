@@ -1003,6 +1003,26 @@ void main() {
       ]);
       expect(await stored(keyOf('events', 'user-a')), isEmpty);
     });
+
+    testWidgets('a send that gets no answer gives up after 30 seconds and '
+        'the next one carries the queue', (tester) async {
+      respondTrack = () => Completer<http.Response>().future;
+      await signIn('user-a');
+      respond = () => json([campaign('a')]);
+      final messaging = await start(tester);
+      await close(tester);
+      expect(tracked, hasLength(1));
+
+      await tester.pump(const Duration(seconds: 30));
+      respondTrack = () => ok;
+      await messaging.fetch();
+      await tester.pumpAndSettle();
+
+      expect(tracked.last, {
+        'p_events': [event('a', 'impression'), event('a', 'dismiss')],
+      });
+      expect(await stored(keyOf('events', 'user-a')), isEmpty);
+    });
   });
 
   group('live updates', () {

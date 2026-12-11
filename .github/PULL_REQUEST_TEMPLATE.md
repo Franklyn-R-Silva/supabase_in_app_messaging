@@ -10,7 +10,8 @@
      what iam_campaigns_for() accepts or returns, say so: app versions
      already installed keep calling it. -->
 
-Closes #
+<!-- If an issue covers this, link it: "Closes #123". A small fix doesn't
+     need an issue; the description above is enough. -->
 
 ## How it is tested
 

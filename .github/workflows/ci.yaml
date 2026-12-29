@@ -146,11 +146,13 @@ jobs:
       # do not: dartdoc coverage of the public API, that the lower bounds of the
       # dependency constraints still resolve and analyze, and platform support.
       # Unpinned on purpose: pub.dev always scores with the latest pana.
-      # Threshold 0 = fail on any point below the maximum.
+      # Threshold 10 = the WASM points, lost to supabase 2.x (gotrue ->
+      # dart_jsonwebtoken -> pointycastle); fail on any further loss. Back to 0
+      # once supabase is WASM-compatible.
       - name: Score the package as pub.dev will
         run: |
           dart pub global activate pana
-          dart pub global run pana --exit-code-threshold 0
+          dart pub global run pana --exit-code-threshold 10
 
   dependency-review:
     name: dependency review

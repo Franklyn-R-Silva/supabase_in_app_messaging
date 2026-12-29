@@ -27,6 +27,10 @@ apply. What the cache cannot know is what changed on the server since the
 last fetch: a campaign switched off or edited since then still shows from
 the cache until a fetch succeeds.
 
+The cache belongs to the `appVersion` that fetched it: after an app update it
+starts empty until a fetch succeeds, so an update prompt (`max_app_version`)
+cached by the old version does not show in the new one.
+
 A failed fetch never clears the cache. A sign-in, sign-out or switch of user
 swaps in that user's own cached campaigns (none, the first time) before it
 fetches: the previous user's campaigns are never shown to the next one.

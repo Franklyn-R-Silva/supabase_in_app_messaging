@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+### Fixes
+
+- A url button whose `onUrl` throws, as `Uri.parse` does on a malformed url, still counts as a click, for `stop_after_click` and the metrics; the error goes to `FlutterError.reportError`, also from `showInAppMessage`, which now returns the button (#72).
+- Offline cache: campaigns cached by another version of the app are not shown, so an update prompt (`max_app_version`) no longer shows after the update, at an offline launch or before the first fetch ends; the cache 0.1.1 wrote is ignored until the first fetch that succeeds (#72).
+- `trigger` from the `initState` of the app's first screen shows the message once the first frame is done, instead of asserting "setState() or markNeedsBuild() called during build"; 0.1.1 fixed this only for later screens (#72).
+
 ## 0.1.1
 
 ### Security

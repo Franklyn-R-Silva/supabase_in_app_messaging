@@ -25,7 +25,8 @@ typedef InAppMessageBuilder =
 /// Completes with the button the user tapped, or with null when the message
 /// was dismissed without one: swiped away (banner and card), the back button,
 /// a tap outside it, or its navigator going away. Any button closes the
-/// message; a button with a url then hands it to [onUrl], which opens it.
+/// message; a button with a url then hands it to [onUrl], which opens it. An
+/// error [onUrl] throws goes to [FlutterError.reportError].
 ///
 /// The defaults follow `Theme.of(context)`. [builder] replaces the content of
 /// any layout; the position, safe area, maximum width, dismissal and the
@@ -37,9 +38,11 @@ Future<InAppMessageButton?> showInAppMessage(
   InAppMessageBuilder? builder,
 }) async {
   // A push during a build (a trigger from initState) asserts: wait for the
-  // frame to end.
+  // frame to end. runApp first builds the tree outside a frame; the context
+  // has no render object yet then.
   if (SchedulerBinding.instance.schedulerPhase ==
-      SchedulerPhase.persistentCallbacks) {
+          SchedulerPhase.persistentCallbacks ||
+      context.findRenderObject() == null) {
     await SchedulerBinding.instance.endOfFrame;
     if (!context.mounted) return null;
   }
@@ -60,7 +63,21 @@ Future<InAppMessageButton?> showInAppMessage(
     gone.future,
   ]);
   final url = button?.url;
-  if (url != null) onUrl?.call(url);
+  if (url != null) {
+    try {
+      onUrl?.call(url);
+    } catch (error, stack) {
+      // Reported, not thrown: the button was tapped, and the click counts.
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'supabase_in_app_messaging',
+          context: ErrorDescription('while handing a url to onUrl'),
+        ),
+      );
+    }
+  }
   return button;
 }
 

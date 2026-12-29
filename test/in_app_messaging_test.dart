@@ -165,6 +165,12 @@ void main() {
   String keyOf(String name, String user, {String project = 'project'}) =>
       'supabase_in_app_messaging.$name:https://$project.supabase.co/rest/v1:$user';
 
+  // The campaign cache as the app at [version] writes it.
+  Map<String, Object?> cached(
+    List<Object?> campaigns, {
+    String version = '1.2.3',
+  }) => {'app_version': version, 'campaigns': campaigns};
+
   // What is stored at [key], decoded.
   Future<Object?> stored(String key) async {
     final json = (await SharedPreferences.getInstance()).getString(key);
@@ -317,13 +323,19 @@ void main() {
       expect(requests, hasLength(5));
       await expectShown('anon');
 
-      expect(await stored(keyOf('campaigns', '')), [
-        campaign('anon', events: ['promo']),
-      ]);
+      expect(
+        await stored(keyOf('campaigns', '')),
+        cached([
+          campaign('anon', events: ['promo']),
+        ]),
+      );
       expect(await stored(keyOf('campaigns', 'user-a')), isNull);
-      expect(await stored(keyOf('campaigns', 'user-b')), [
-        campaign('b', events: ['promo']),
-      ]);
+      expect(
+        await stored(keyOf('campaigns', 'user-b')),
+        cached([
+          campaign('b', events: ['promo']),
+        ]),
+      );
     });
 
     testWidgets('a fetch that ends after a change of user fetches again for '
@@ -524,6 +536,39 @@ void main() {
       expect(find.text('Message a'), findsOneWidget);
     });
 
+    testWidgets('a trigger while the app first mounts, as from the first '
+        'screen\'s initState, shows the message once it is up', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        keyOf('campaigns', ''): jsonEncode(
+          cached([
+            campaign('a', events: ['home_shown']),
+          ]),
+        ),
+      });
+      final messaging = await init(key: navigatorKey);
+      var fired = false;
+      // As runApp does, and pumpWidget does not: outside a frame.
+      final binding = tester.binding;
+      binding.attachRootWidget(
+        binding.wrapWithDefaultView(
+          MaterialApp(
+            navigatorKey: navigatorKey,
+            home: Builder(
+              builder: (_) {
+                if (!fired) messaging.trigger('home_shown');
+                fired = true;
+                return const Text('home');
+              },
+            ),
+          ),
+        ),
+      );
+      binding.buildOwner!.buildScope(binding.rootElement!);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Message a'), findsOneWidget);
+    });
+
     testWidgets('shows nothing while messages are suppressed', (tester) async {
       respond = () => json([
         campaign('a', events: ['promo']),
@@ -718,6 +763,26 @@ void main() {
       await expectShown(tester, messaging, null);
     });
 
+    testWidgets('an onUrl that throws still counts the click', (tester) async {
+      respond = () => json([
+        {
+          ...campaign('a', events: ['promo'], buttons: buttons),
+          'stop_after_click': true,
+        },
+      ]);
+      final messaging = await start(
+        tester,
+        onUrl: (_) => throw const FormatException('bad url'),
+      );
+      messaging.trigger('promo');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isFormatException, reason: 'reported');
+      await expectShown(tester, messaging, null);
+    });
+
     testWidgets('counts per project and user, on disk', (tester) async {
       SharedPreferences.setMockInitialValues({
         seenKey('', project: 'other'): seenOnce({'a': Duration.zero}),
@@ -825,22 +890,37 @@ void main() {
     testWidgets('a launch with the network down shows the cached app_open '
         'campaign, skipping one that ended or is capped', (tester) async {
       SharedPreferences.setMockInitialValues({
-        keyOf('campaigns', ''): jsonEncode([
-          campaign('ended', endsAt: '2000-01-01T00:00:00Z'),
-          {...campaign('capped'), 'max_impressions': 1},
-          campaign('a'),
-        ]),
+        keyOf('campaigns', ''): jsonEncode(
+          cached([
+            campaign('ended', endsAt: '2000-01-01T00:00:00Z'),
+            {...campaign('capped'), 'max_impressions': 1},
+            campaign('a'),
+          ]),
+        ),
         keyOf('seen', ''): jsonEncode({
           'capped': {'impressions': 1, 'last': 0, 'clicked': false},
         }),
-        keyOf('campaigns', '', project: 'other'): jsonEncode([
-          campaign('other'),
-        ]),
+        keyOf('campaigns', '', project: 'other'): jsonEncode(
+          cached([campaign('other')]),
+        ),
       });
       await start(tester);
 
       expect(requests, hasLength(1), reason: 'the fetch failed');
       expect(find.text('Message a'), findsOneWidget);
+    });
+
+    testWidgets('campaigns cached by another app version are not shown: an '
+        'update prompt would outlive the update', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        keyOf('campaigns', ''): jsonEncode(
+          cached([campaign('update')], version: '1.2.2'),
+        ),
+      });
+      await start(tester);
+
+      expect(requests, hasLength(1), reason: 'the fetch failed');
+      expect(message, findsNothing);
     });
 
     testWidgets('with nothing cached, app_open waits for a fetch that '

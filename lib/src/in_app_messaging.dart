@@ -244,7 +244,12 @@ class InAppMessaging {
       );
     }
     _messages = _parse(response);
-    unawaited(_write(_keyFor('campaigns', user), response));
+    unawaited(
+      _write(_keyFor('campaigns', user), {
+        'app_version': _appVersion,
+        'campaigns': response,
+      }),
+    );
     _precacheImages();
     unawaited(_flush());
     _open();
@@ -255,9 +260,16 @@ class InAppMessaging {
       for (final campaign in json) ?InAppMessage.tryParse(campaign),
   ];
 
-  // The campaigns last fetched for [user] on this device.
+  // The campaigns last fetched for [user] on this device by this version of
+  // the app: the server picked them for it, and an update prompt must not
+  // outlive the update.
   List<InAppMessage> _cachedFor(String? user) =>
-      _parse(_read(_keyFor('campaigns', user)));
+      switch (_read(_keyFor('campaigns', user))) {
+        {'app_version': final version, 'campaigns': final campaigns}
+            when version == _appVersion =>
+          _parse(campaigns),
+        _ => const [],
+      };
 
   // shortcut: images are cached in memory only; persist them if a web-safe store appears.
   void _precacheImages() {
